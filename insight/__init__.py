@@ -6,4 +6,4 @@
 
 """InSight — insider-transaction collection for Canadian (and US) stocks."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

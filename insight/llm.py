@@ -90,6 +90,12 @@ class Route:
     monthly_tokens: int | None = None  # total tokens per calendar month
     context: int = _DEFAULT_CONTEXT  # input + output must fit
     max_output: int = _DEFAULT_MAX_OUTPUT
+    # Extra request headers. Authorization is always set from api_key, so a
+    # header here cannot replace the key.
+    headers: tuple[tuple[str, str], ...] = ()
+    # JSON object merged into the request body. Used for provider switches
+    # that are not part of the shared chat shape, such as turning reasoning off.
+    extra_body: str = ""
 
     @property
     def url(self) -> str:
@@ -311,6 +317,12 @@ class LLMRouter:
         for route in usable:
             want = min(max_output, route.max_output)
             status, headers, raw = self._send(route, messages, want, temperature)
+            if status == 400 and route.extra_body and _reasoning_rejected(raw):
+                # Some free models refuse to turn reasoning off. Ask again
+                # without that switch, and still reject a blank answer below.
+                status, headers, raw = self._send(
+                    route, messages, want, temperature, include_extra=False
+                )
             if status == 200:
                 try:
                     data = json.loads(raw)
@@ -325,6 +337,12 @@ class LLMRouter:
                 used_total = int(usage.get("total_tokens") or used_in + estimate_tokens(text))
                 self.ledger.record(route.name, used_in, used_total)
                 self.ledger.save()
+                if not text:
+                    # A reasoning model can spend the whole reply budget before
+                    # it writes an answer. That is a miss, not a result.
+                    attempts.append(Attempt(route.name, "error", "empty reply"))
+                    self.ledger.cool_down(route.name, _COOLDOWN_SERVER)
+                    continue
                 attempts.append(Attempt(route.name, "ok"))
                 return Completion(
                     text=text,
@@ -350,24 +368,37 @@ class LLMRouter:
         raise NoRouteAvailable(_no_route_message(input_tokens, max_output, attempts))
 
     def _send(
-        self, route: Route, messages: list[dict[str, str]], max_output: int, temperature: float
+        self,
+        route: Route,
+        messages: list[dict[str, str]],
+        max_output: int,
+        temperature: float,
+        *,
+        include_extra: bool = True,
     ) -> tuple[int, dict[str, str], bytes]:
-        body = json.dumps(
-            {
-                "model": route.model,
-                "messages": messages,
-                "max_tokens": max_output,
-                "temperature": temperature,
-            }
-        ).encode("utf-8")
-        headers = {
-            "Authorization": f"Bearer {route.api_key}",
-            "Content-Type": "application/json",
+        payload: dict[str, Any] = {
+            "model": route.model,
+            "messages": messages,
+            "max_tokens": max_output,
+            "temperature": temperature,
         }
+        if include_extra and route.extra_body:
+            extra = json.loads(route.extra_body)
+            if isinstance(extra, dict):
+                payload.update(extra)
+        body = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json", **dict(route.headers)}
+        headers["Authorization"] = f"Bearer {route.api_key}"
         try:
             return self._transport(route.url, headers, body, self._timeout)
         except Exception as e:  # a dead host is one route's problem, not the call's
             return 0, {}, str(e).encode("utf-8")
+
+
+def _reasoning_rejected(raw: bytes) -> bool:
+    """True when the provider refused because reasoning cannot be turned off."""
+    text = raw.lower()
+    return b"reasoning" in text and (b"cannot be disabled" in text or b"mandatory" in text)
 
 
 def _retry_after(headers: dict[str, str], default: float) -> float:
@@ -477,9 +508,24 @@ def routes_from_env(env: dict[str, str]) -> list[Route]:
     return routes
 
 
-def default_router(env_path: Path | None = None) -> LLMRouter:
-    """The pool described by `.env` in the repo root, falling back to the
-    process environment so a deployment can set the same names directly."""
+def load_env(env_path: Path | None = None) -> dict[str, str]:
+    """`.env` in the repo root, overlaid on the process environment.
+
+    A name set in the file wins over the process, which is what a developer
+    expects when both exist. The AI settings page can still replace a key
+    after this, and that saved key stays out of the file.
+    """
     path = env_path or Path(__file__).resolve().parent.parent / ".env"
-    env = {**os.environ, **load_dotenv(path)}
-    return LLMRouter(routes_from_env(env))
+    return {**os.environ, **load_dotenv(path)}
+
+
+def default_router(env_path: Path | None = None) -> LLMRouter:
+    """The pool the AI settings page has turned on.
+
+    Keys typed there win over `.env`. A provider with no saved choice stays
+    on when its key is already in `.env`, which is how this worked before the
+    page existed.
+    """
+    from .ai import active_routes
+
+    return LLMRouter(active_routes(load_env(env_path)))

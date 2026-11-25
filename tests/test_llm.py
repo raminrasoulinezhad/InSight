@@ -262,6 +262,52 @@ class TestFallingThrough:
         )
         assert r.complete("hi").route == "up"
 
+    def test_an_empty_reply_is_a_miss_and_the_next_route_is_used(self):
+        r, transport, _clock = build(
+            [route("blank", "m-blank", priority=10), route("ok", "m-ok", priority=20)],
+            {
+                "m-blank": (
+                    200,
+                    {},
+                    {"choices": [{"message": {"content": "  "}}], "usage": {}},
+                ),
+                "m-ok": ok(),
+            },
+        )
+        assert r.complete("hi").route == "ok"
+        assert transport.models == ["m-blank", "m-ok"]
+
+    def test_a_model_that_requires_reasoning_is_asked_again_without_that_switch(self):
+        seen: list[object] = []
+
+        def transport(url, headers, body, timeout):
+            sent = json.loads(body)
+            seen.append(sent.get("reasoning"))
+            if "reasoning" in sent:
+                return (
+                    400,
+                    {},
+                    json.dumps(
+                        {
+                            "error": {
+                                "message": (
+                                    "Reasoning is mandatory for this endpoint "
+                                    "and cannot be disabled."
+                                )
+                            }
+                        }
+                    ).encode(),
+                )
+            return 200, {}, json.dumps({"choices": [{"message": {"content": "pong"}}]}).encode()
+
+        router = llm.LLMRouter(
+            [route("openrouter", "m", extra_body='{"reasoning": {"enabled": false}}')],
+            ledger=llm.Ledger(None),
+            transport=transport,
+        )
+        assert router.complete("hi").text == "pong"
+        assert seen == [{"enabled": False}, None]
+
     def test_when_everything_refuses_it_says_what_each_one_said(self):
         r, _t, _ = build(
             [route("a", "m-a", priority=10), route("b", "m-b", priority=20)],
@@ -368,6 +414,28 @@ class TestConfigFromEnv:
     def test_the_url_is_built_from_the_base(self):
         assert route("a", "m").url == "https://x/v1/chat/completions"
 
+    def test_extra_headers_are_sent_and_cannot_replace_the_key(self):
+        seen: dict[str, dict] = {}
+
+        def transport(url, headers, body, timeout):
+            seen["headers"] = headers
+            return 200, {}, json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+
+        router, _, _ = build(
+            [
+                route(
+                    "openrouter",
+                    "openrouter/free",
+                    headers=(("X-Title", "InSight"), ("Authorization", "nope")),
+                )
+            ],
+            {"openrouter/free": (200, {}, {"choices": [{"message": {"content": "ok"}}]})},
+        )
+        router._transport = transport
+        router.complete("hi", max_output=8)
+        assert seen["headers"]["X-Title"] == "InSight"
+        assert seen["headers"]["Authorization"] == "Bearer k"
+
 
 class TestTheExampleFileCarriesNoSecrets:
     """The one file of this pair that gets committed must never hold a key."""
@@ -376,7 +444,7 @@ class TestTheExampleFileCarriesNoSecrets:
         from pathlib import Path
 
         text = (Path(__file__).resolve().parent.parent / ".env.example").read_text()
-        for marker in ("gsk_", "csk-", "AIzaSy", "sk-ant", "sk-EqX"):
+        for marker in ("gsk_", "csk-", "AIzaSy", "sk-ant", "sk-EqX", "sk-or-v1"):
             assert marker not in text, f"{marker} looks like a real key in .env.example"
         assert "your-key-here" in text
 

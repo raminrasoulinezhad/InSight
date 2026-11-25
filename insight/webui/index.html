@@ -632,6 +632,8 @@
         <button data-page="theme" class="active">Appearance</button>
         <button data-page="notify">Notifications</button>
         <button data-page="startup">Startup</button>
+        <button data-page="storage">Storage</button>
+        <button data-page="ai">AI</button>
       </nav>
       <div class="settings-pane" id="settings-pane"></div>
     </div>
@@ -666,7 +668,7 @@ let STATE = { view:"companies", data:null, insiders:null, q:"", qnorm:"", filter
               // mirrors settings.json; `theme` is the manual pick, auto_* are
               // the per-mode picks used when following the system
               themeCfg:{theme:"dark", auto:false, auto_dark:"dark", auto_light:"light"},
-              settingsPage:"theme", settingsOpener:null, autostart:null,
+              settingsPage:"theme", settingsOpener:null, autostart:null, storage:null, ai:null,
               // the insider whose SEDI lookup is in flight, so the shared
               // refresh poll knows to show results instead of reloading the feed
               pendingInsider:null, insiderFindOpener:null,
@@ -1923,10 +1925,140 @@ function startupPage(){
     </div>`;
 }
 
+async function loadStorage(){
+  try { STATE.storage = await (await fetch("/api/storage")).json(); }
+  catch(e){ STATE.storage = null; }
+}
+
+// Records live in one folder. The default is this computer. A path the user
+// types is used only after the server has copied every file, checked it, and
+// kept a backup. Browser profiles are not part of that copy.
+function storagePage(){
+  const s = STATE.storage;
+  if (!s) return `<p class="settings-hint">Could not read the storage setting.</p>`;
+  const current = s.path || s.default || "";
+  const pending = s.pending
+    ? `<p class="hint">A move did not finish. Starting it again continues from where it stopped.</p>`
+    : "";
+  return `
+    <p class="settings-hint">Records are kept in one folder. Until you choose one,
+      that folder is on this computer only. Choose a folder that a cloud app
+      already syncs and records are kept there from then on. MEGA, Drive, or
+      anything else: InSight only needs the path.</p>
+    ${pending}
+    <div class="panel">
+      <h3>Folder</h3>
+      <div class="frow"><label>In use</label><code class="startup-code">${esc(current)}</code></div>
+      <div class="frow"><label>New folder</label>
+        <input type="text" id="storage-path" value="${esc(s.path || "")}"
+          placeholder="/path/to/synced/InSight" spellcheck="false"></div>
+      <p class="hint">The parent folder has to exist. The folder itself can be new,
+        and it must be empty. A backup is written under
+        <code>${esc(s.backups || "")}</code> before anything is copied, and it is
+        kept after the move. The new folder is used only after every file matches.</p>
+      <p class="hint">Left on this computer: ${esc((s.local || []).join(", "))}.
+        A sync client rewriting a live browser profile can corrupt it.
+        AI keys stay on this computer too.</p>
+      <p class="hint">Notification settings move with the records. That file contains
+        your email password.</p>
+      <div class="frow">
+        <button class="btn" id="storage-move" type="button">Move records to this folder</button>
+        <button class="btn ghost" id="storage-local" type="button">Keep them on this computer</button>
+        <span class="meta" id="storage-msg"></span>
+      </div>
+    </div>`;
+}
+
+async function submitStorage(toLocal){
+  const input = document.getElementById("storage-path");
+  const path = toLocal ? null : ((input && input.value) || "").trim();
+  if (!toLocal && !path){ toast("Enter a folder path."); return; }
+  if (toLocal && STATE.storage && !STATE.storage.path){
+    toast("Records are already on this computer.");
+    return;
+  }
+  const where = path || "this computer's own folder";
+  if (!window.confirm(
+    "Move records to " + where + "?\n\nA backup is taken first. Each file is copied and checked. The new folder is used only after every file matches. Browser profiles stay on this computer."
+  )) return;
+  const msg = document.getElementById("storage-msg");
+  if (msg) msg.textContent = "Copying and checking every file…";
+  document.querySelectorAll("#storage-move, #storage-local").forEach(b => { b.disabled = true; });
+  try {
+    const d = await (await fetch("/api/storage", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({path})
+    })).json();
+    toast(d.msg || (d.ok ? "Moved." : "Could not move."));
+    if (d.current) STATE.storage = d;
+  } catch(e){ toast("Could not move: " + e.message); }
+  await loadStorage();
+  renderSettings();
+}
+
+async function loadAi(){
+  try { STATE.ai = await (await fetch("/api/ai")).json(); }
+  catch(e){ STATE.ai = {error:true}; }
+}
+
+// One row per provider. The key field starts empty: a saved key is never sent
+// back to the page, only the last four characters, so a refresh cannot leak it.
+function aiPage(){
+  const a = STATE.ai;
+  if (!a) return `<p class="settings-hint">Loading…</p>`;
+  if (a.error) return `<p class="settings-hint">Could not read the AI settings.</p>`;
+  const rows = (a.providers || []).map(p => {
+    const where = !p.configured ? "No key yet"
+      : p.source === "env" ? `Key in .env, ending ${p.hint}`
+      : `Key saved on this computer, ending ${p.hint}`;
+    return `
+      <div class="panel">
+        <label class="follow-row">
+          <input type="checkbox" class="ai-on" data-ai="${esc(p.id)}" ${p.enabled ? "checked" : ""}>
+          <span>
+            <b>${esc(p.label)}</b>
+            <span class="settings-hint">${esc(p.blurb)}</span>
+            <span class="settings-hint">${esc(where)}. Model: ${esc(p.model)}</span>
+          </span>
+        </label>
+        <div class="frow"><label>API key</label>
+          <input type="password" class="ai-key" data-ai="${esc(p.id)}"
+            placeholder="${p.configured ? "Paste a new key to replace it" : "Paste the key"}"
+            spellcheck="false" autocomplete="new-password"></div>
+        <div class="frow">
+          <button class="btn" type="button" data-ai-save="${esc(p.id)}">Save key</button>
+          ${p.source === "settings" ? `<button class="btn ghost" type="button" data-ai-clear="${esc(p.id)}">Remove saved key</button>` : ""}
+        </div>
+      </div>`;
+  }).join("");
+  return `
+    <p class="settings-hint">Interview analysis sends the transcript to each
+      provider you tick, in order, and uses the first one that answers. A key
+      you save here stays on this computer. It is not copied into the records
+      folder. Leave the box empty to keep the key already saved.</p>
+    ${rows}`;
+}
+
+async function postAi(body){
+  try {
+    const res = await fetch("/api/ai", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify(body)
+    });
+    const d = await res.json();
+    if (d.providers) STATE.ai = d;
+    else await loadAi();
+    toast(d.msg || (d.ok ? "Saved." : "Could not save."));
+  } catch(e){ toast("Could not save: " + e.message); }
+  if (settingsOpen() && STATE.settingsPage === "ai") renderSettings();
+}
+
 function renderSettings(){
   const pane = document.getElementById("settings-pane");
   pane.innerHTML = STATE.settingsPage === "notify" ? notifyPage()
     : STATE.settingsPage === "startup" ? startupPage()
+    : STATE.settingsPage === "storage" ? storagePage()
+    : STATE.settingsPage === "ai" ? aiPage()
     : themePage();
   document.querySelectorAll("#settings-nav button").forEach(b =>
     b.classList.toggle("active", b.dataset.page === STATE.settingsPage));
@@ -2673,15 +2805,34 @@ document.getElementById("settings-nav").addEventListener("click", e => {
   const b = e.target.closest("button[data-page]");
   if (!b) return;
   STATE.settingsPage = b.dataset.page;
+  if (b.dataset.page === "storage"){
+    loadStorage().then(() => { if (STATE.settingsPage === "storage") renderSettings(); });
+  }
+  if (b.dataset.page === "ai"){
+    loadAi().then(() => { if (STATE.settingsPage === "ai") renderSettings(); });
+  }
   renderSettings();
 });
 document.getElementById("settings-pane").addEventListener("click", e => {
   const card = e.target.closest(".theme-card");
   if (card) pickTheme(card.dataset.themeId);
+  if (e.target.id === "storage-move") submitStorage(false);
+  if (e.target.id === "storage-local") submitStorage(true);
+  const save = e.target.closest("[data-ai-save]");
+  if (save){
+    const id = save.dataset.aiSave;
+    const input = document.querySelector(`.ai-key[data-ai="${id}"]`);
+    const key = (input && input.value || "").trim();
+    if (!key){ toast("Paste a key first."); return; }
+    postAi({id, key, enabled:true});
+  }
+  const clear = e.target.closest("[data-ai-clear]");
+  if (clear) postAi({id: clear.dataset.aiClear, key:""});
 });
 document.getElementById("settings-pane").addEventListener("change", e => {
   if (e.target.id === "follow-system") setFollowSystem(e.target.checked);
   if (e.target.id === "autostart-on") setAutostart(e.target.checked);
+  if (e.target.classList.contains("ai-on")) postAi({id: e.target.dataset.ai, enabled: e.target.checked});
 });
 // Clicking the backdrop (but not the card) closes, like any modal.
 document.getElementById("settings").addEventListener("click", e => {
@@ -2754,7 +2905,7 @@ async function resumeRefresh(){
 // Alarms and notes first, so the 🔔 and 📝 buttons render their state on the
 // very first paint instead of flipping on a second pass.
 watchSystemTheme();
-Promise.all([loadAlarms(), loadNotes(), loadTheme(), loadAutostart()]).then(() => {
+Promise.all([loadAlarms(), loadNotes(), loadTheme(), loadAutostart(), loadStorage()]).then(() => {
   load();
   resumeRefresh();
 });

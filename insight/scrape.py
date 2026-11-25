@@ -30,7 +30,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import paths, storage
 from .marketbeat import BotBlocked, discover_tickers, scrape_many
 from .models import InsiderTransaction
 from .sedi import SediScraper
@@ -337,6 +337,16 @@ def main(argv: list[str] | None = None) -> int:
         "Implies --source sedi (a minimized browser; it pops up for a CAPTCHA)",
     )
     args = ap.parse_args(argv)
+
+    # A crash mid-move must be finished before this process writes a snapshot,
+    # or the night run and the app would keep two folders.
+    try:
+        storage.resume()
+    except storage.StorageBusy as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except storage.StorageError as exc:
+        print(f"Storage move is unfinished: {exc}", file=sys.stderr)
 
     config = Path(args.config) if args.config else paths.config_file()
     outdir = Path(args.outdir) if args.outdir else paths.data_dir()

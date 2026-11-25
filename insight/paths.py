@@ -7,19 +7,27 @@
 """Where InSight keeps its user data — resolved per-OS so the app works when
 installed globally (via `uv tool install`) with the source repo deleted.
 
-Everything lives under one app folder so it is easy to find/back up/delete:
+By default everything lives under one app folder so it is easy to find and delete:
 
     Windows   %LOCALAPPDATA%\\InSight
     macOS     ~/Library/Application Support/InSight
     Linux     ${XDG_DATA_HOME:-~/.local/share}/InSight
 
-Holds the editable watchlist (companies.json, seeded from the packaged default
-on first run), the dated scrape output (data/), and the dedicated Chrome
-profile for --window mode.
+That folder holds the editable watchlist (companies.json, seeded from the
+packaged default on first run), the dated scrape output (data/), and the
+dedicated Chrome profile for --window mode.
+
+Records can be pointed at another folder (Settings, or storage.json in the
+per-OS folder). The pointer stays in the per-OS folder, so the app can still
+find its data when the chosen folder is a synced directory. Browser profiles
+stay in the per-OS folder: a sync client rewriting a live Chromium profile
+corrupts it. AI keys typed in Settings stay there too (`ai.json`): a secret
+does not belong in a folder that gets synced or backed up with the records.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -28,9 +36,42 @@ from pathlib import Path
 
 _APP = "InSight"
 
+# Copied when records are pointed at another folder. Browser profiles are not
+# in this list; see LOCAL_NAMES.
+RECORD_NAMES: tuple[str, ...] = (
+    "companies.json",
+    "delisted.json",
+    "notes.json",
+    "settings.json",
+    "sedi_history.json",
+    "insider_finds.json",
+    "interviews.json",
+    "notify.json",
+    "notifications.log",
+    "llm_usage.json",
+    "data",
+    "cache",
+    "sedi-pages",
+)
 
-def app_dir() -> Path:
-    """The per-user application folder for this OS (created on demand)."""
+# Machine-local. Never copied into a folder the user picked.
+LOCAL_NAMES: tuple[str, ...] = (
+    "chrome-profile",
+    "sedi-profile",
+    "sedi-debug",
+    "storage.json",
+    "storage.lock",
+    "ai.json",
+)
+
+
+def local_dir() -> Path:
+    """The per-OS application folder (created on demand).
+
+    Always this machine. Holds the pointer to the records folder, the browser
+    profiles, and SEDI debug pages. It is not the records folder once the user
+    has chosen another path.
+    """
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
         root = Path(base) / _APP
@@ -43,20 +84,95 @@ def app_dir() -> Path:
     return root
 
 
+def backup_root() -> Path:
+    """Where a move keeps its safety copy.
+
+    A sibling of the per-OS folder, so it is neither inside the records nor
+    inside a synced directory the user picked. The copy is kept after the move.
+    """
+    return local_dir().parent / f"{_APP}-backups"
+
+
+def storage_file() -> Path:
+    """The pointer to the records folder. Stays in the per-OS folder."""
+    return local_dir() / "storage.json"
+
+
+def ai_file() -> Path:
+    """Which AI keys are on, and any key typed in Settings.
+
+    Stays in the per-OS folder. A key is a secret, so it is not copied into a
+    folder the user picked for their records, and it is not backed up with them.
+    """
+    return local_dir() / "ai.json"
+
+
+def read_storage_root() -> Path | None:
+    """The chosen records folder, or None when records stay on this computer.
+
+    A missing, unreadable, or non-absolute value means "not set". It does not
+    invent a path, and it does not create the chosen folder.
+    """
+    try:
+        text = storage_file().read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        raw: object = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get("path")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    root = Path(value)
+    if not root.is_absolute():
+        return None
+    return root
+
+
+def app_dir() -> Path:
+    """Where records are read and written.
+
+    The per-OS folder, unless storage.json names another one. A named folder
+    that is not there is returned as-is and not created: creating it would
+    look like an empty install and hide a folder the sync client has not
+    mounted yet.
+    """
+    chosen = read_storage_root()
+    if chosen is not None:
+        return chosen
+    return local_dir()
+
+
+def _record_dir(name: str) -> Path:
+    """A directory under the records folder. Created only when that folder exists."""
+    root = app_dir()
+    path = root / name
+    if root.is_dir():
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def data_dir() -> Path:
     """Where dated scrape output (insider_YYYY-MM-DD.json) and the consolidated
     store.json are written."""
-    d = app_dir() / "data"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return _record_dir("data")
 
 
 def config_file() -> Path:
-    """The editable watchlist. Seeded from the packaged default on first run."""
+    """The editable watchlist. Seeded from the packaged default on first run.
+
+    Seeding happens only for the per-OS folder. A chosen folder with no
+    watchlist yet is left alone, so a missing sync directory cannot be filled
+    with the sample list.
+    """
     cfg = app_dir() / "companies.json"
-    if not cfg.exists():
-        default = resources.files("insight").joinpath("companies.default.json")
-        cfg.write_text(default.read_text(encoding="utf-8"), encoding="utf-8")
+    if cfg.exists() or read_storage_root() is not None or not app_dir().is_dir():
+        return cfg
+    default = resources.files("insight").joinpath("companies.default.json")
+    cfg.write_text(default.read_text(encoding="utf-8"), encoding="utf-8")
     return cfg
 
 
@@ -136,15 +252,13 @@ def notify_log_file() -> Path:
 def cache_dir() -> Path:
     """Per-company scrape cache (one JSON per issuer) used to avoid re-fetching
     data that is still fresh."""
-    c = app_dir() / "cache"
-    c.mkdir(parents=True, exist_ok=True)
-    return c
+    return _record_dir("cache")
 
 
 def chrome_profile_dir() -> Path:
     """Dedicated Chrome profile for the --window app so it never disturbs the
-    user's main browser."""
-    p = app_dir() / "chrome-profile"
+    user's main browser. Stays on this computer even when records live elsewhere."""
+    p = local_dir() / "chrome-profile"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -157,9 +271,7 @@ def sedi_pages_dir() -> Path:
     it scrapes. The app serves these locally (via /api/sedi-page) so the user can
     open the official SEDI report for a company without re-driving the wizard.
     """
-    p = app_dir() / "sedi-pages"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    return _record_dir("sedi-pages")
 
 
 def sedi_page_filename(exchange: str, ticker: str) -> str:
@@ -178,6 +290,14 @@ def sedi_profile_dir() -> Path:
     runs, so the CAPTCHA only has to be cleared occasionally rather than every
     scrape. Kept separate from the --window app profile to avoid collisions.
     """
-    p = app_dir() / "sedi-profile"
+    p = local_dir() / "sedi-profile"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def sedi_debug_dir() -> Path:
+    """Pages saved when SEDI's check does not clear. Stays on this computer:
+    they are diagnostics, and they are large."""
+    p = local_dir() / "sedi-debug"
     p.mkdir(parents=True, exist_ok=True)
     return p
