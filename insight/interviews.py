@@ -641,7 +641,7 @@ def main(argv: list[str] | None = None) -> int:
 
     router = default_router()
     if not router.routes:
-        print("No LLM routes configured. Copy .env.example to .env and add a key.")
+        print("No AI key is turned on. Add one under Settings, AI, or in .env.")
         return 2
     print(f"Routes: {', '.join(r.name for r in router.routes)}")
 

@@ -31,7 +31,7 @@ data services.
   tagged `[Speaker - Date]`. Companies already followed take their bullets into
   their notes; the rest sit under **Add suggested companies**, where one click
   adds the company *and* files the comments. Shares the refresh job slot. Needs a
-  free LLM key (see `.env.example`); without one the tab says so.
+  free LLM key (Settings, AI, or `.env.example`); without one the tab says so.
 - **Watchlist** — add by name (TradingView resolver) / remove.
 - **↻ Fetch all** — the only fetch button, one job: MarketBeat at the same
   time as SEDI for the Canadian companies (different browsers), then EDGAR,
@@ -224,7 +224,7 @@ insight-scrape ──> marketbeat.scrape_many ──> models.InsiderTransaction
 insight/
   app.py          local HTTP server + API (/api/data, /api/insiders, /api/watchlist,
                   /api/notes, /api/settings, /api/autostart, /api/sedi-page,
-                  /api/refresh, /api/interviews)
+                  /api/refresh, /api/interviews, /api/ai)
   scrape.py       insight-scrape CLI (targets, output, --discover, --source, prunes)
   marketbeat.py   MarketBeat scraper + discovery + cache/delisted helpers
   sedi.py         SEDI scraper (headful, persistent profile, saved report pages)
@@ -238,7 +238,8 @@ insight/
   autostart.py    per-user 'open at login' entry, per OS convention
   issuers.py      name -> issuer resolver (TradingView) + watchlist add/remove
   interviews.py   YouTube transcript -> per-company bullets, matched to the watchlist
-  llm.py          routes one LLM call across several free-tier keys (.env-configured)
+  ai.py           which LLM keys are on; keys typed in Settings stay on this computer
+  llm.py          routes one LLM call across the keys Settings (or .env) has turned on
   notify.py       alarms + notifications (email/ntfy), evaluated after each scrape
   models.py       InsiderTransaction schema + parsing helpers
   paths.py        per-user data/config/cache dirs (cross-platform)

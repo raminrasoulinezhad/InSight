@@ -79,6 +79,7 @@ class TestAppDir:
             paths.chrome_profile_dir,
             paths.sedi_pages_dir,
             paths.sedi_profile_dir,
+            paths.sedi_debug_dir,
         ):
             assert root in getter().parents or getter() == root, getter.__name__
 
@@ -105,6 +106,7 @@ class TestAppDir:
             paths.chrome_profile_dir(),
             paths.sedi_pages_dir(),
             paths.sedi_profile_dir(),
+            paths.sedi_debug_dir(),
         ]
         assert len(set(named)) == len(named)
 

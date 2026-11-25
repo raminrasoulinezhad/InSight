@@ -44,7 +44,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from . import autostart, interviews, notes, notify, paths, profiles, settings
+from . import ai, autostart, interviews, notes, notify, paths, profiles, settings, storage
 from .aggregate import load_insiders_view, load_view
 from .issuers import add_to_watchlist, remove_from_watchlist, search_issuers
 
@@ -53,8 +53,18 @@ from .issuers import add_to_watchlist, remove_from_watchlist, search_issuers
 _WEBUI = resources.files("insight").joinpath("webui")
 
 # Editable watchlist + scrape output live in the per-user app folder.
+# Rebound after a storage move so this process follows the new folder
+# without a restart. `paths` itself re-reads the pointer on every call;
+# these two are the copies a long-running server would otherwise keep.
 DATA_DIR = paths.data_dir()
 CONFIG = paths.config_file()
+
+
+def _rebind_paths() -> None:
+    global DATA_DIR, CONFIG
+    DATA_DIR = paths.data_dir()
+    CONFIG = paths.config_file()
+
 
 # ---- background refresh (re-scrape) job state ----
 _refresh_lock = threading.Lock()
@@ -242,7 +252,7 @@ def _do_insider_search(name: str) -> None:
         with SediScraper(
             headless=False,
             profile_dir=paths.sedi_profile_dir(),
-            capture_dir=paths.app_dir() / "sedi-debug",
+            capture_dir=paths.sedi_debug_dir(),
             on_notice=_sedi_notice,
         ) as sedi:
             if edgar is not None:
@@ -559,7 +569,7 @@ def _sedi_phase(
             pages_dir=paths.sedi_pages_dir(),
             # dump HTML for any company that yields no rows, so an empty result
             # can be diagnosed rather than being silent.
-            capture_dir=paths.app_dir() / "sedi-debug",
+            capture_dir=paths.sedi_debug_dir(),
             # after a company's first full fetch, ask only for what is new
             history_path=paths.sedi_history_file(),
             on_notice=_sedi_notice,
@@ -639,7 +649,7 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
     with SediScraper(
         headless=False,
         profile_dir=paths.sedi_profile_dir(),
-        capture_dir=paths.app_dir() / "sedi-debug",
+        capture_dir=paths.sedi_debug_dir(),
         on_notice=_sedi_notice,
     ) as sedi:
         if edgar is not None:
@@ -936,7 +946,7 @@ def _do_interview(url: str) -> None:
 
     Runs on a thread so the UI keeps its progress bar. Every failure is reported
     through `_refresh` rather than raised: this is a user-initiated fetch of a
-    third-party page, and the ways it can fail (no captions, no LLM key, every
+    third-party page, and the ways it can fail (no captions, no AI key, every
     route rate-limited) are all ordinary.
     """
     from .llm import NoRouteAvailable, default_router
@@ -953,7 +963,7 @@ def _do_interview(url: str) -> None:
 
         router = default_router()
         if not router.routes:
-            raise ValueError("no LLM key configured — copy .env.example to .env and add one")
+            raise ValueError("no AI key is turned on. Open Settings, then AI, and add one.")
 
         with _refresh_lock:
             _refresh.update(
@@ -1121,6 +1131,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"notes": notes.load_notes(paths.notes_file())})
         elif path == "/api/settings":
             self._send_json(200, settings.load_settings(paths.settings_file()))
+        elif path == "/api/storage":
+            self._send_json(200, storage.status())
+        elif path == "/api/ai":
+            self._send_json(200, ai.public_status())
         elif path == "/api/autostart":
             self._send_json(200, autostart.status())
         elif path == "/api/notify/config":
@@ -1278,6 +1292,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200 if saved else 400, {"saved": saved, "msg": msg})
             except Exception as e:
                 self._send_json(400, {"saved": False, "msg": f"bad request: {e}"})
+        elif parsed.path == "/api/storage":
+            self._post_storage()
+        elif parsed.path == "/api/ai":
+            try:
+                ok, msg, status = ai.update(self._read_json())
+                self._send_json(200 if ok else 400, {"ok": ok, "msg": msg, **status})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "msg": f"bad request: {e}"})
         elif parsed.path == "/api/notify/settings":
             try:
                 notify.save_settings(paths.notify_file(), self._read_json())
@@ -1298,6 +1320,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"added": False, "msg": f"bad request: {e}"})
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")
+
+    def _post_storage(self) -> None:
+        with _refresh_lock:
+            if _refresh["running"]:
+                self._send_json(
+                    409,
+                    {"ok": False, "msg": "Wait until the current fetch finishes."},
+                )
+                return
+            _refresh["running"] = True
+            _refresh["message"] = "Moving records…"
+        try:
+            dest = _storage_destination(self._read_json())
+            result = storage.relocate(dest)
+            _rebind_paths()
+            self._send_json(200, result)
+        except storage.StorageBusy as exc:
+            self._send_json(409, {"ok": False, "msg": str(exc)})
+        except storage.StorageError as exc:
+            self._send_json(400, {"ok": False, "msg": str(exc)})
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "msg": f"Move stopped: {type(exc).__name__}: {exc}"})
+        finally:
+            with _refresh_lock:
+                _refresh["running"] = False
+                _refresh["message"] = ""
 
     def _read_json(self):
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -1454,6 +1502,17 @@ def _prune_window_profile() -> None:
         print(f"Browser-cache cleanup skipped: {type(e).__name__}: {e}", file=sys.stderr)
 
 
+def _storage_destination(body: dict) -> Path | None:
+    if not isinstance(body, dict) or "path" not in body:
+        raise storage.StorageError("Missing path.")
+    raw = body["path"]
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise storage.StorageError("Enter a folder path, or choose this computer.")
+    return Path(raw.strip())
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="InSight insider-transaction app.")
     ap.add_argument("--host", default="127.0.0.1")
@@ -1465,6 +1524,18 @@ def main(argv=None) -> int:
     )
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
+
+    # Finish a move a crash interrupted before this process reads or writes
+    # records. A failure here does not stop the app: the pointer still names
+    # the last folder that was fully checked.
+    try:
+        storage.resume()
+    except storage.StorageBusy as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except storage.StorageError as exc:
+        print(f"Storage move is unfinished: {exc}", file=sys.stderr)
+    _rebind_paths()
 
     httpd = _bind_server(args.host, args.port)
     actual_port = httpd.server_address[1]
