@@ -830,6 +830,23 @@ def _do_refresh(discover: bool = False, source: str = "marketbeat"):
                 people_out["error"] = f"{type(e).__name__}: {e}"
                 traceback.print_exc()
             _finish_phase("Followed insiders", people_out, len(people))
+            try:
+                from .edgar import EdgarClient
+                from .edgar import contact as sec_contact
+                from .issuers import load_watchlist
+                from .stakes import refresh as refresh_stakes
+
+                # Named 13F filers, not the watchlist. No new progress row: a
+                # saved list is a handful of SEC reads, and an empty list is nothing.
+                if sec_contact():
+                    refresh_stakes(
+                        paths.stakes_file(),
+                        EdgarClient(sec_contact(), paths.cache_dir() / "edgar"),
+                        load_watchlist(CONFIG).get("companies") or [],
+                        paths.notify_file(),
+                    )
+            except Exception:
+                traceback.print_exc()
             ok, warn, message = _fetch_all_summary(
                 [
                     ("MarketBeat", mb_out, len(mb_targets)),
@@ -1129,6 +1146,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"videos": interviews.load_saved()})
         elif path == "/api/notes":
             self._send_json(200, {"notes": notes.load_notes(paths.notes_file())})
+        elif path == "/api/stakes":
+            from .stakes import load as load_stakes
+            from .stakes import public_view
+
+            self._send_json(200, public_view(load_stakes(paths.stakes_file())))
         elif path == "/api/settings":
             self._send_json(200, settings.load_settings(paths.settings_file()))
         elif path == "/api/storage":
@@ -1318,8 +1340,55 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200 if added else 409, {"added": added, "msg": msg})
             except Exception as e:
                 self._send_json(400, {"added": False, "msg": f"bad request: {e}"})
+        elif parsed.path == "/api/stakes":
+            self._post_stakes()
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")
+
+    def _post_stakes(self) -> None:
+        from .edgar import EdgarClient, EdgarNotConfigured
+        from .edgar import contact as sec_contact
+        from .issuers import load_watchlist
+        from .stakes import add_holder, public_view, refresh, remove_holder
+        from .stakes import load as load_stakes
+
+        body = self._read_json()
+        try:
+            companies = load_watchlist(CONFIG).get("companies") or []
+            if body.get("remove"):
+                ok, msg = remove_holder(str(body.get("remove") or ""), paths.stakes_file())
+                code = 200 if ok else 404
+            elif body.get("refresh"):
+                updated, failed = refresh(
+                    paths.stakes_file(),
+                    EdgarClient(sec_contact(), paths.cache_dir() / "edgar"),
+                    companies,
+                    paths.notify_file(),
+                )
+                ok = failed == 0
+                view = public_view(load_stakes(paths.stakes_file()))
+                msg = f"Updated {updated}."
+                if failed:
+                    msg += f" {failed} could not be read."
+                filers = view.get("filers") or []
+                period = view.get("filer_period") or ""
+                if filers:
+                    msg += f" {len(filers)} filers for the quarter ended {period}."
+                code = 200 if ok else 502
+            else:
+                ok, msg = add_holder(
+                    str(body.get("name") or ""),
+                    paths.stakes_file(),
+                    EdgarClient(sec_contact(), paths.cache_dir() / "edgar"),
+                    companies,
+                )
+                code = 200 if ok else 400
+            view = public_view(load_stakes(paths.stakes_file()))
+            self._send_json(code, {"ok": ok, "msg": msg, **view})
+        except EdgarNotConfigured:
+            self._send_json(400, {"ok": False, "msg": "Set INSIGHT_SEC_CONTACT in .env first."})
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "msg": f"{type(exc).__name__}: {exc}"})
 
     def _post_storage(self) -> None:
         with _refresh_lock:

@@ -58,7 +58,7 @@ from playwright_stealth import Stealth
 
 from . import profiles
 from .marketbeat import BotBlocked, BrowserGone
-from .models import InsiderTransaction, parse_int, parse_money
+from .models import InsiderTransaction, parse_int, parse_money, price_is_share_count
 from .paths import sedi_page_filename
 
 # ---- pure parsing (unit-tested; no network) -----------------------------------
@@ -297,7 +297,8 @@ def _transaction_type(nature: str, acquired: int | None, disposed: int | None) -
 # ("Insider name: Billan, Jason") that applies to the transaction rows beneath
 # it, until the next header. Each transaction row has a fixed shape anchored by
 # a numeric Transaction ID, with the columns following it:
-#   [ID] [txn date] [filing date] [ownership] [nature] [signed amount] [price] …
+#   [ID] [txn date] [filing date] [ownership] [nature] [signed amount] [price]
+#   [currency, often blank] [closing balance] …
 # The amount is a single signed field (+acquired / -disposed).
 
 _TXN_ID_RE = re.compile(r"^\d{6,}$")  # SEDI transaction IDs are 7-ish digit numbers
@@ -380,6 +381,11 @@ def _report_row_to_record(
     disposed = -signed if signed < 0 else None
     price, _ = parse_money(row[j + 6]) if j + 6 < len(row) else (None, "")
     shares = abs(signed)
+    # The cell after the price is the currency ("USD") or blank. Blank means CAD.
+    unit = (row[j + 7] if j + 7 < len(row) else "").strip().upper()
+    currency = unit if unit in {"USD", "CAD"} else "CAD"
+    if price_is_share_count(price, shares):
+        price = None
     total = (shares * price) if price else None
     return InsiderTransaction(
         issuer_name=issuer,
@@ -392,7 +398,7 @@ def _report_row_to_record(
         shares=shares,
         avg_price=price,
         total_value=total,
-        currency="CAD",  # SEDI is a Canadian system
+        currency=currency,
         source="sedi",
         source_url=url,
         scraped_at=now,

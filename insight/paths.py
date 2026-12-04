@@ -46,6 +46,7 @@ RECORD_NAMES: tuple[str, ...] = (
     "sedi_history.json",
     "insider_finds.json",
     "interviews.json",
+    "stakes.json",
     "notify.json",
     "notifications.log",
     "llm_usage.json",
@@ -216,6 +217,16 @@ def insider_finds_file() -> Path:
     company, so the app can suggest companies to add. Rebuilt by every search;
     kept beside the watchlist because it is about the user's choices."""
     return app_dir() / "insider_finds.json"
+
+
+def stakes_file() -> Path:
+    """Quarter-end holdings of the filers the user added (SEC Form 13F).
+
+    A holder is a firm or a person, the same two kinds as an insider. The file
+    is the latest report for each one, not a trade blotter, so it lives beside
+    the watchlist rather than in the daily snapshots.
+    """
+    return app_dir() / "stakes.json"
 
 
 def interviews_file() -> Path:

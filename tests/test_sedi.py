@@ -158,6 +158,45 @@ class TestReportRowToRecord:
         assert rec.currency == "CAD"
         assert rec.source == "sedi"
 
+    def test_usd_price_keeps_its_currency(self):
+        row = _txn_row(
+            "4810714",
+            "2026-12-01",
+            "30 - Acquisition or disposition under a purchase/ownership plan",
+            "+80",
+            "59.0256",
+        )
+        row[11] = "USD"  # the cell after the unit price
+        rec = sedi._report_row_to_record(
+            row, "Dilley, Margarita", "", "Fortis", "TSE", "FTS", "u", "now"
+        )
+        assert rec is not None
+        assert rec.avg_price == 59.0256
+        assert rec.currency == "USD"
+
+    def test_a_price_that_is_the_share_count_is_dropped(self):
+        row = _txn_row(
+            "4700001",
+            "2025-12-02",
+            "10 - Acquisition or disposition in the public market",
+            "+500,000",
+            "500000.0000",
+        )
+        rec = sedi._report_row_to_record(
+            row, "Giustra, Frank", "", "Copper Giant", "TSXV", "CGNT", "u", "now"
+        )
+        assert rec is not None
+        assert rec.shares == 500000
+        assert rec.avg_price is None
+        assert rec.total_value is None
+
+    def test_a_small_price_may_equal_the_share_count(self):
+        row = _txn_row("4700002", "2025-06-01", "10 - public market", "+62", "62.0000")
+        rec = sedi._report_row_to_record(row, "X", "", "Teck", "TSE", "TECK.A", "u", "now")
+        assert rec is not None
+        assert rec.avg_price == 62.0
+        assert rec.total_value == 62 * 62
+
     def test_market_sell_negative_amount(self):
         row = _txn_row(
             "4659750",

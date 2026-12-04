@@ -319,6 +319,20 @@
   .graph-svg .gnode.on circle, .graph-svg .gnode:hover circle,
   .graph-svg .gnode:focus circle { stroke-width:2.75; }
   .graph-svg .gnode:focus { outline:none; }
+  .stake-add { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
+  .stake-add input { flex:1; min-width:220px; }
+  .filer-block { margin-top: 22px; }
+  .filer-head { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+  .filer-list { display: flex; flex-direction: column; max-height: 70vh; overflow: auto; }
+  .filer-name { text-align: left; background: transparent; color: var(--text); border: 0;
+    border-bottom: 1px solid var(--line); padding: 5px 2px; cursor: pointer; font-size: 13px; }
+  .filer-name:hover { color: var(--accent); }
+  .stake-list { max-width:760px; }
+  .stake-row { display:grid; grid-template-columns:minmax(14em,26em) 9.5em 8.5em 8.5em;
+    gap:10px; align-items:baseline; padding:6px 0; border-top:1px solid var(--line); font-size:13px; }
+  .stake-row .nm { font-weight:600; min-width:0; }
+  .stake-row .tk, .stake-row .sh, .stake-row .val { color:var(--muted); white-space:nowrap; }
+  .stake-meta { color:var(--muted); font-size:12px; margin:0 0 4px; }
   @media (max-width:720px) {
     .chart-wrap { flex-direction:column; }
     .chart-list { width:auto; flex:0 0 38%; border-right:0;
@@ -561,6 +575,7 @@
     <button data-view="companies" class="active">Companies</button>
     <button data-view="insiders">Insiders</button>
     <button data-view="graph">Graph</button>
+    <button data-view="stakes">Stakes</button>
     <button data-view="interviews">Interviews</button>
     <button data-view="alarms">Alarms</button>
     <button data-view="chart">Chart</button>
@@ -991,6 +1006,7 @@ function render(){
   if (STATE.view === "insiders") return renderInsiders();
   if (STATE.view === "chart") return renderChart();
   if (STATE.view === "graph") return renderGraph();
+  if (STATE.view === "stakes") return renderStakes();
   return renderCompanies();
 }
 
@@ -1030,7 +1046,7 @@ function linkGraph(insiders, alarmKeys){
       if (!row.people.includes(p.insider_name)) row.people.push(p.insider_name);
       keys.add(key);
     }
-    people.push({name: p.insider_name, keys});
+    people.push({name: p.insider_name, keys, kind: p.kind || "insider"});
   }
   const shared = [];
   let solo = 0;
@@ -1094,7 +1110,7 @@ function graphSvg(model){
   const personNodes = people.map((p, i) => {
     const y = yOf(i);
     const alone = p.keys.length ? "" : " alone";
-    return `<g class="gnode person${alone}" data-person="${esc(p.name)}" tabindex="0" role="button"
+    return `<g class="gnode person${alone}" data-person="${esc(p.name)}" data-kind="${esc(p.kind || "insider")}" tabindex="0" role="button"
       aria-label="${esc(p.name)}">
       <title>${esc(p.name)}</title>
       <text x="${px - 16}" y="${y}" text-anchor="end" dominant-baseline="middle" aria-hidden="true">${esc(clipLabel(p.name, 32))}</text>
@@ -1119,24 +1135,52 @@ function graphSvg(model){
     aria-label="Insiders you follow and the companies they share">${edges}${personNodes}${companyNodes}</svg>`;
 }
 
+function stakeInsiders(holders){
+  return (holders || []).map(h => ({
+    insider_name: h.name,
+    kind: "holder",
+    companies: (h.positions || []).map(p => ({
+      key: p.key,
+      issuer_name: p.issuer_name,
+      exchange: p.exchange || "",
+      ticker: p.ticker || "",
+    })),
+  }));
+}
+
+function graphPeople(insiders, holders){
+  const by = new Map();
+  for (const p of insiders || []){
+    by.set(personKey(p.insider_name), {...p, kind: "insider"});
+  }
+  for (const h of stakeInsiders(holders)){
+    const key = personKey(h.insider_name);
+    const prev = by.get(key);
+    if (!prev){ by.set(key, h); continue; }
+    prev.companies = (prev.companies || []).concat(h.companies || []);
+  }
+  return [...by.values()];
+}
+
 function renderGraph(){
   const d = STATE.graph;
   if (!d) return;
-  const model = linkGraph(d.insiders, STATE.alarmKeys);
+  const holders = (STATE.stakes && STATE.stakes.holders) || [];
+  const model = linkGraph(graphPeople(d.insiders, holders), STATE.alarmKeys);
   const strongest = model.companies.length ? model.companies[0].people.length : 0;
-  setStats(model.followed, "insiders you follow",
+  setStats(model.followed, "names you follow",
            model.companies.length, "companies they share",
            strongest || "–", "on the strongest");
   document.getElementById("datameta").textContent = `last ${GRAPH_MONTHS / 12} years`;
-  let note = "A company is drawn when at least two insiders you follow have traded it in this window. The number is how many of them. Click a name to open it.";
-  if (model.solo) note += ` ${model.solo} ${model.solo === 1 ? "company" : "companies"} traded by only one of them stay off the graph.`;
+  let note = "A company is drawn when at least two names you follow meet on it. A meeting is a trade in the last two years, or a quarter-end holding on the Stakes tab. The number is how many of them. Click a name to open it.";
+  if (model.solo) note += ` ${model.solo} ${model.solo === 1 ? "company" : "companies"} tied to only one of them stay off the graph.`;
   if (model.hidden) note += ` ${model.hidden} more shared companies sit below the top ${GRAPH_CAP}.`;
   const alone = model.people.filter(p => !p.keys.length).length;
   if (alone) note += ` ${alone} ${alone === 1 ? "insider shares" : "insiders share"} no company with the others here.`;
   document.getElementById("foot").textContent = note;
   const feedEl = document.getElementById("feed");
   if (!model.followed){
-    feedEl.innerHTML = `<div class="nodata">Set a bell on an insider to see how the people you follow connect. The graph uses those alarms.</div>`;
+    feedEl.innerHTML = `<div class="nodata">Set a bell on an insider or a stake holder to see how the names you follow connect. The graph uses those alarms.</div>`;
     return;
   }
   if (!model.companies.length){
@@ -1182,8 +1226,119 @@ function openGraphNode(node){
   // The graph is the last two years. Opening a name on the two-week window
   // would often land on an empty page, since that is not the window drawn.
   STATE.range = String(GRAPH_MONTHS);
-  if (node.dataset.person) goToPerson(node.dataset.person);
-  else if (node.dataset.ticker) goToCompany(node.dataset.exch, node.dataset.ticker, node.dataset.name);
+  if (node.dataset.person){
+    if (node.dataset.kind === "holder") goToHolder(node.dataset.person);
+    else goToPerson(node.dataset.person);
+  } else if (node.dataset.ticker) goToCompany(node.dataset.exch, node.dataset.ticker, node.dataset.name);
+}
+
+function goToHolder(name){
+  pushNav("jump");
+  STATE.view = "stakes";
+  STATE.stakeFocus = name;
+  syncControls();
+  load();
+}
+
+function renderStakes(){
+  const d = STATE.stakes;
+  if (!d) return;
+  const holders = d.holders || [];
+  const positions = holders.reduce((n, h) => n + (h.positions || []).length, 0);
+  const latest = holders.reduce((d, h) => (h.period && h.period > d ? h.period : d), "");
+  setStats(holders.length, "holders", positions, "positions", latest || "–", "latest quarter");
+  document.getElementById("datameta").textContent = "quarter-end holdings, SEC 13F";
+  document.getElementById("foot").textContent =
+    "A holder is a firm or a person who files Form 13F. The number of shares is what they reported at the quarter end, not a trade. A bell uses the same alarm as an insider, and a followed holder joins the Graph.";
+  const body = holders.map(renderHolder).join("");
+  document.getElementById("feed").innerHTML = `
+    <div class="stake-add">
+      <input type="search" id="stake-q" placeholder="Filter filers, or type a name to add…"
+        aria-label="Holder name" />
+      <button id="stake-add" class="refresh-btn">Add</button>
+      <button id="stake-refresh" class="refresh-btn">Refresh</button>
+    </div>
+    ${body || `<div class="nodata">No holdings saved yet. Click a filer below, or type the name on their SEC report.</div>`}
+    <div class="filer-block">
+      <p class="filer-head" id="filer-head"></p>
+      <div class="filer-list" id="filer-list"></div>
+    </div>`;
+  const add = document.getElementById("stake-add");
+  const box = document.getElementById("stake-q");
+  const refresh = document.getElementById("stake-refresh");
+  renderFilerNames("");
+  if (add && box) add.addEventListener("click", () => postStake({name: box.value}));
+  if (box){
+    box.addEventListener("input", () => renderFilerNames(box.value));
+    box.addEventListener("keydown", e => {
+      if (e.key === "Enter") postStake({name: box.value});
+    });
+  }
+  if (refresh) refresh.addEventListener("click", () => postStake({refresh: true}));
+  const focus = STATE.stakeFocus;
+  STATE.stakeFocus = "";
+  if (focus){
+    const row = [...document.querySelectorAll("[data-holder]")].find(el => el.dataset.holder === focus);
+    if (row) row.scrollIntoView({block: "start"});
+  }
+}
+
+function renderFilerNames(query){
+  const head = document.getElementById("filer-head");
+  const list = document.getElementById("filer-list");
+  if (!head || !list) return;
+  const d = STATE.stakes || {};
+  const filers = d.filers || [];
+  const period = d.filer_period ? `quarter ended ${d.filer_period}` : "latest quarter";
+  const q = (query || "").trim().toLowerCase();
+  const rows = q ? filers.filter(f => String(f.name).toLowerCase().includes(q)) : filers;
+  head.textContent = filers.length
+    ? `${rows.length} of ${filers.length} filers, ${period}. Click a name to save its holdings.`
+    : "No filer list yet. Refresh reads every page of the SEC 13F search.";
+  list.innerHTML = rows.map(f =>
+    `<button type="button" class="filer-name" data-filer="${esc(f.name)}">${esc(f.name)}</button>`
+  ).join("");
+}
+
+function renderHolder(h){
+  const kind = h.entity_type === "institution" ? "institution" : "individual";
+  const when = h.period ? `quarter ended ${h.period}` : "no report yet";
+  const filed = h.filed ? `, filed ${h.filed}` : "";
+  const rows = (h.positions || []).map(p => {
+    const where = p.ticker ? `${p.exchange}:${p.ticker}` : (p.cusip || "");
+    const open = p.ticker
+      ? `<button class="xnav" data-exch="${esc(p.exchange)}" data-ticker="${esc(p.ticker)}" data-name="${esc(p.issuer_name)}">${esc(p.issuer_name)}</button>`
+      : esc(p.issuer_name);
+    return `<div class="stake-row"><span class="nm">${open}</span><span class="tk">${esc(where)}</span>
+      <span class="sh">${fmtShares(p.shares)} sh</span><span class="val">${fmtMoney(p.value, "USD")}</span></div>`;
+  }).join("");
+  return `<section class="company" data-holder="${esc(h.name)}">
+    <div class="company-head">
+      <span class="name">${esc(h.name)}</span>
+      <span class="badge ${kind}">${kind}</span>
+      <span class="sub">${when}${filed} · ${(h.positions || []).length} positions</span>
+      ${bellBtn("person", {name: h.name, label: h.name})}
+      <button class="sedi-link" data-remove-holder="${esc(h.name)}">Remove</button>
+    </div>
+    ${rows ? `<div class="stake-list">${rows}</div>` : ""}
+  </section>`;
+}
+
+async function postStake(body){
+  const add = document.getElementById("stake-add");
+  if (add) add.disabled = true;
+  try {
+    const r = await fetch("/api/stakes", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    STATE.stakes = d;
+    toast(d.msg || (d.ok ? "Saved." : "Not saved."));
+    render();
+  } catch(e){
+    toast("Stakes failed: " + e.message);
+  }
 }
 
 /* ---- Chart tab -----------------------------------------------------------
@@ -2472,13 +2627,26 @@ async function load(){
   if (STATE.view === "alarms"){ await loadAlarms(); render(); return; }
   if (STATE.view === "graph"){
     try {
-      const r = await fetch("/api/insiders?months=" + GRAPH_MONTHS);
-      const d = await r.json();
-      STATE.graph = d;
+      const [r, s] = await Promise.all([
+        fetch("/api/insiders?months=" + GRAPH_MONTHS),
+        fetch("/api/stakes"),
+      ]);
+      STATE.graph = await r.json();
+      STATE.stakes = await s.json();
       render();
     } catch(e){
       document.getElementById("feed").innerHTML =
         `<div class="nodata">Failed to load the graph: ${esc(e.message)}</div>`;
+    }
+    return;
+  }
+  if (STATE.view === "stakes"){
+    try {
+      STATE.stakes = await (await fetch("/api/stakes")).json();
+      render();
+    } catch(e){
+      document.getElementById("feed").innerHTML =
+        `<div class="nodata">Failed to load holders: ${esc(e.message)}</div>`;
     }
     return;
   }
@@ -2725,6 +2893,10 @@ feed.addEventListener("click", e => {
     render();
     return;
   }
+  const dropHolder = e.target.closest("[data-remove-holder]");
+  if (dropHolder){ postStake({remove: dropHolder.dataset.removeHolder}); return; }
+  const filer = e.target.closest("[data-filer]");
+  if (filer){ postStake({name: filer.dataset.filer}); return; }
   const gnode = e.target.closest(".gnode");
   if (gnode){ openGraphNode(gnode); return; }
   const xnav = e.target.closest(".xnav");
@@ -3106,7 +3278,7 @@ function applyViewChrome(){
   // Both of these tabs have their own controls; the shared filter row means
   // nothing on either.
   const ownControls = STATE.view === "alarms" || STATE.view === "interviews"
-    || STATE.view === "chart" || STATE.view === "graph";
+    || STATE.view === "chart" || STATE.view === "graph" || STATE.view === "stakes";
   document.body.classList.toggle("chart-view", STATE.view === "chart");
   hideAdder();
   document.querySelectorAll("header .controls").forEach(el => { el.style.display = ownControls ? "none" : ""; });
