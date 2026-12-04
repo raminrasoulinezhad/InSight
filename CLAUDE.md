@@ -13,6 +13,10 @@ data services.
 - **Insiders tab** — the same data re-sliced by *person*, spanning every scraped
   company (watchlist or not). Served by `/api/insiders`; `/api/people` is kept as
   an alias for the old name.
+- **Graph tab** — the insiders with a bell, and the companies at least two of
+  them have traded in the last two years. A higher shared count is drawn larger.
+  A company only one of them trades is left off. Clicking a name opens that
+  insider or company.
 - **Cross-links + back-stack** — an insider name opens that insider, a company on
   their card opens that company; Back (and Alt+←) walks up to 10 states.
 - **Three data sources** — MarketBeat by default (unattended); **SEDI**, Canada's

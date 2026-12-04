@@ -305,6 +305,20 @@
   .chart-credit { flex:0 0 auto; font-size:11px; color:var(--muted);
     padding:4px 10px; text-decoration:none; }
   .chart-credit:hover { color:var(--accent); }
+  /* Graph tab: insiders you follow on the left, companies they share on the right. */
+  .graph-wrap { overflow:auto; }
+  .graph-svg { width:100%; min-width:760px; height:auto; display:block; font-family:var(--font); }
+  .graph-svg .gedge { fill:none; stroke:var(--line); stroke-width:1.25; }
+  .graph-svg .gedge.on { stroke:var(--accent); stroke-width:2.25; }
+  .graph-svg .gnode { cursor:pointer; }
+  .graph-svg .gnode text { fill:var(--text); font-size:13px; }
+  .graph-svg .gnode .gcount { fill:var(--accent); font-weight:700; }
+  .graph-svg .gnode circle { fill:var(--panel); stroke:var(--muted); stroke-width:1.5; }
+  .graph-svg .gnode.co circle { fill:var(--accent-dim); stroke:var(--accent); }
+  .graph-svg .gnode.alone text { fill:var(--muted); }
+  .graph-svg .gnode.on circle, .graph-svg .gnode:hover circle,
+  .graph-svg .gnode:focus circle { stroke-width:2.75; }
+  .graph-svg .gnode:focus { outline:none; }
   @media (max-width:720px) {
     .chart-wrap { flex-direction:column; }
     .chart-list { width:auto; flex:0 0 38%; border-right:0;
@@ -546,6 +560,7 @@
   <div class="tabs" id="tabs">
     <button data-view="companies" class="active">Companies</button>
     <button data-view="insiders">Insiders</button>
+    <button data-view="graph">Graph</button>
     <button data-view="interviews">Interviews</button>
     <button data-view="alarms">Alarms</button>
     <button data-view="chart">Chart</button>
@@ -975,7 +990,200 @@ function render(){
   if (STATE.view === "alarms") return renderAlarms();
   if (STATE.view === "insiders") return renderInsiders();
   if (STATE.view === "chart") return renderChart();
+  if (STATE.view === "graph") return renderGraph();
   return renderCompanies();
+}
+
+/* ---- Graph tab -----------------------------------------------------------
+   The insiders with a bell, and the companies at least two of them have traded
+   in the last two years. One active insider can touch hundreds of names, so a
+   company with a single follower is left off: the picture is the overlap, and
+   a bigger count is the more interesting company. */
+const GRAPH_MONTHS = 24;
+const GRAPH_CAP = 40;
+
+function clipLabel(s, n){
+  s = s || "";
+  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+}
+
+function linkGraph(insiders, alarmKeys){
+  const people = [];
+  const byKey = new Map();
+  for (const p of insiders || []){
+    if (!alarmKeys || !alarmKeys.has(personKey(p.insider_name))) continue;
+    const keys = new Set();
+    for (const c of p.companies || []){
+      const key = (c.key || `${c.exchange || ""}:${c.ticker || ""}`).toUpperCase();
+      if (!key || key === ":") continue;
+      let row = byKey.get(key);
+      if (!row){
+        row = {
+          key,
+          issuer_name: c.issuer_name || key,
+          exchange: (c.exchange || "").toUpperCase(),
+          ticker: (c.ticker || "").toUpperCase(),
+          people: [],
+        };
+        byKey.set(key, row);
+      }
+      if (!row.people.includes(p.insider_name)) row.people.push(p.insider_name);
+      keys.add(key);
+    }
+    people.push({name: p.insider_name, keys});
+  }
+  const shared = [];
+  let solo = 0;
+  for (const row of byKey.values()){
+    if (row.people.length < 2){ solo++; continue; }
+    shared.push(row);
+  }
+  shared.sort((a, b) => b.people.length - a.people.length
+    || a.issuer_name.localeCompare(b.issuer_name));
+  const hidden = Math.max(0, shared.length - GRAPH_CAP);
+  const companies = shared.slice(0, GRAPH_CAP);
+  const keep = new Set(companies.map(c => c.key));
+  for (const p of people) p.keys = [...p.keys].filter(k => keep.has(k));
+  // Count stays the top-to-bottom order, so a company more of your insiders
+  // trade stays above one fewer of them share. Within a count, group a
+  // person's companies together and sit that person beside them.
+  const orderPeople = () => {
+    const index = new Map(companies.map((c, i) => [c.key, i]));
+    const center = p => p.keys.length
+      ? p.keys.reduce((s, k) => s + index.get(k), 0) / p.keys.length
+      : Number.POSITIVE_INFINITY;
+    people.sort((a, b) => center(a) - center(b) || a.name.localeCompare(b.name));
+  };
+  const orderCompanies = () => {
+    const at = new Map(people.map((p, i) => [p.name, i]));
+    const score = c => c.people.reduce((s, n) => s + (at.get(n) ?? 0), 0) / c.people.length;
+    companies.sort((a, b) => b.people.length - a.people.length
+      || score(a) - score(b)
+      || a.issuer_name.localeCompare(b.issuer_name));
+  };
+  orderPeople();
+  orderCompanies();
+  orderPeople();
+  return {people, companies, solo, hidden, followed: people.length};
+}
+
+function graphSvg(model){
+  const people = model.people || [];
+  const companies = model.companies || [];
+  if (!people.length || !companies.length) return "";
+  const rowH = 40;
+  const top = 16;
+  const h = top + Math.max(people.length, companies.length) * rowH + 16;
+  const w = 1040;
+  const px = 280;
+  const cx = 560;
+  const yOf = i => top + i * rowH + rowH / 2;
+  const at = new Map(people.map((p, i) => [p.name, i]));
+  let edges = "";
+  companies.forEach((c, ci) => {
+    const y2 = yOf(ci);
+    for (const name of c.people){
+      const pi = at.get(name);
+      if (pi == null) continue;
+      const y1 = yOf(pi);
+      const mx = (px + cx) / 2;
+      edges += `<path class="gedge" data-person="${esc(name)}" data-key="${esc(c.key)}"
+        d="M ${px} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${cx} ${y2}"/>`;
+    }
+  });
+  const personNodes = people.map((p, i) => {
+    const y = yOf(i);
+    const alone = p.keys.length ? "" : " alone";
+    return `<g class="gnode person${alone}" data-person="${esc(p.name)}" tabindex="0" role="button"
+      aria-label="${esc(p.name)}">
+      <title>${esc(p.name)}</title>
+      <text x="${px - 16}" y="${y}" text-anchor="end" dominant-baseline="middle" aria-hidden="true">${esc(clipLabel(p.name, 32))}</text>
+      <circle cx="${px}" cy="${y}" r="6"/>
+    </g>`;
+  }).join("");
+  const companyNodes = companies.map((c, i) => {
+    const y = yOf(i);
+    const n = c.people.length;
+    const r = 5 + n * 3;
+    const label = `${c.ticker}  ${clipLabel(c.issuer_name, 36)}`;
+    return `<g class="gnode co" data-key="${esc(c.key)}" data-exch="${esc(c.exchange)}"
+      data-ticker="${esc(c.ticker)}" data-name="${esc(c.issuer_name)}" tabindex="0" role="button"
+      aria-label="${esc(c.issuer_name)}, ${n} insiders">
+      <title>${esc(c.issuer_name)}</title>
+      <circle cx="${cx}" cy="${y}" r="${r}"/>
+      <text class="gcount" x="${cx + r + 10}" y="${y}" dominant-baseline="middle" aria-hidden="true">${n}</text>
+      <text x="${cx + r + 28}" y="${y}" dominant-baseline="middle" aria-hidden="true">${esc(label)}</text>
+    </g>`;
+  }).join("");
+  return `<svg class="graph-svg" viewBox="0 0 ${w} ${h}" role="img"
+    aria-label="Insiders you follow and the companies they share">${edges}${personNodes}${companyNodes}</svg>`;
+}
+
+function renderGraph(){
+  const d = STATE.graph;
+  if (!d) return;
+  const model = linkGraph(d.insiders, STATE.alarmKeys);
+  const strongest = model.companies.length ? model.companies[0].people.length : 0;
+  setStats(model.followed, "insiders you follow",
+           model.companies.length, "companies they share",
+           strongest || "–", "on the strongest");
+  document.getElementById("datameta").textContent = `last ${GRAPH_MONTHS / 12} years`;
+  let note = "A company is drawn when at least two insiders you follow have traded it in this window. The number is how many of them. Click a name to open it.";
+  if (model.solo) note += ` ${model.solo} ${model.solo === 1 ? "company" : "companies"} traded by only one of them stay off the graph.`;
+  if (model.hidden) note += ` ${model.hidden} more shared companies sit below the top ${GRAPH_CAP}.`;
+  const alone = model.people.filter(p => !p.keys.length).length;
+  if (alone) note += ` ${alone} ${alone === 1 ? "insider shares" : "insiders share"} no company with the others here.`;
+  document.getElementById("foot").textContent = note;
+  const feedEl = document.getElementById("feed");
+  if (!model.followed){
+    feedEl.innerHTML = `<div class="nodata">Set a bell on an insider to see how the people you follow connect. The graph uses those alarms.</div>`;
+    return;
+  }
+  if (!model.companies.length){
+    feedEl.innerHTML = `<div class="nodata">None of the insiders you follow trade the same company in the last ${GRAPH_MONTHS / 12} years.</div>`;
+    return;
+  }
+  feedEl.innerHTML = `<div class="graph-wrap">${graphSvg(model)}</div>`;
+  bindGraphHover();
+}
+
+function bindGraphHover(){
+  const svg = document.querySelector(".graph-svg");
+  if (!svg) return;
+  const clear = () => svg.querySelectorAll(".on").forEach(el => el.classList.remove("on"));
+  const show = (person, key) => {
+    clear();
+    svg.querySelectorAll(".gedge").forEach(edge => {
+      const hit = person ? edge.dataset.person === person : edge.dataset.key === key;
+      if (!hit) return;
+      edge.classList.add("on");
+      const sel = person
+        ? `.gnode.co[data-key="${CSS.escape(edge.dataset.key)}"]`
+        : `.gnode.person[data-person="${CSS.escape(edge.dataset.person)}"]`;
+      const other = svg.querySelector(sel);
+      if (other) other.classList.add("on");
+    });
+    const self = person
+      ? svg.querySelector(`.gnode.person[data-person="${CSS.escape(person)}"]`)
+      : svg.querySelector(`.gnode.co[data-key="${CSS.escape(key)}"]`);
+    if (self) self.classList.add("on");
+  };
+  svg.querySelectorAll(".gnode").forEach(node => {
+    const enter = () => show(node.dataset.person || "", node.dataset.key || "");
+    node.addEventListener("mouseenter", enter);
+    node.addEventListener("focus", enter);
+    node.addEventListener("mouseleave", clear);
+    node.addEventListener("blur", clear);
+  });
+}
+
+function openGraphNode(node){
+  if (!node) return;
+  // The graph is the last two years. Opening a name on the two-week window
+  // would often land on an empty page, since that is not the window drawn.
+  STATE.range = String(GRAPH_MONTHS);
+  if (node.dataset.person) goToPerson(node.dataset.person);
+  else if (node.dataset.ticker) goToCompany(node.dataset.exch, node.dataset.ticker, node.dataset.name);
 }
 
 /* ---- Chart tab -----------------------------------------------------------
@@ -2262,6 +2470,18 @@ async function addFoundCompany(btn){
 async function load(){
   if (STATE.view === "interviews"){ await loadInterviews(); render(); return; }
   if (STATE.view === "alarms"){ await loadAlarms(); render(); return; }
+  if (STATE.view === "graph"){
+    try {
+      const r = await fetch("/api/insiders?months=" + GRAPH_MONTHS);
+      const d = await r.json();
+      STATE.graph = d;
+      render();
+    } catch(e){
+      document.getElementById("feed").innerHTML =
+        `<div class="nodata">Failed to load the graph: ${esc(e.message)}</div>`;
+    }
+    return;
+  }
   if (STATE.view === "chart"){
     // The company list is the whole watchlist at any range, so a chart open
     // reuses whatever the Companies tab already loaded.
@@ -2505,6 +2725,8 @@ feed.addEventListener("click", e => {
     render();
     return;
   }
+  const gnode = e.target.closest(".gnode");
+  if (gnode){ openGraphNode(gnode); return; }
   const xnav = e.target.closest(".xnav");
   if (xnav){
     if (xnav.dataset.person) goToPerson(xnav.dataset.person);
@@ -2871,6 +3093,10 @@ document.addEventListener("keydown", e => {
   }
   // Alt+← matches the browser's own back gesture; the app owns it because the
   // page never navigates, so the browser's history is empty.
+  if (e.key === "Enter" && e.target.closest && e.target.closest(".gnode")){
+    openGraphNode(e.target.closest(".gnode"));
+    return;
+  }
   if (e.altKey && e.key === "ArrowLeft"){ e.preventDefault(); goBack(); }
 });
 
@@ -2880,7 +3106,7 @@ function applyViewChrome(){
   // Both of these tabs have their own controls; the shared filter row means
   // nothing on either.
   const ownControls = STATE.view === "alarms" || STATE.view === "interviews"
-    || STATE.view === "chart";
+    || STATE.view === "chart" || STATE.view === "graph";
   document.body.classList.toggle("chart-view", STATE.view === "chart");
   hideAdder();
   document.querySelectorAll("header .controls").forEach(el => { el.style.display = ownControls ? "none" : ""; });
