@@ -252,6 +252,49 @@ def absorb_into_baselines(path: Path, records: list[dict[str, Any]]) -> int:
     return touched
 
 
+def notify_holder(path: Path, name: str, lines: list[str]) -> bool:
+    """Send a followed holder's quarter-end change, if they have a person alarm.
+
+    No alarm means the change is only stored. `lines` must already name the
+    quarter-end date. Returns whether a channel accepted the message.
+    """
+    if not lines or not path.exists():
+        return False
+    cfg = load_config(path)
+    alarm = next(
+        (
+            a
+            for a in cfg.get("alarms", [])
+            if a.get("type") == "person"
+            and _person_key(str(a.get("name") or "")) == _person_key(name)
+        ),
+        None,
+    )
+    if alarm is None:
+        return False
+    log_path = _log_file(path)
+    index = _next_index(log_path)
+    label = str(alarm.get("label") or name)
+    title = _title(label)
+    ok, _err, channels = _deliver(cfg, title, lines, label, index)
+    _append_log(
+        log_path,
+        {
+            "index": index,
+            "time": datetime.now(UTC).isoformat(timespec="seconds"),
+            "kind": "holder",
+            "alarm_id": alarm.get("id"),
+            "alarm_key": alarm_key(alarm),
+            "label": label,
+            "title": title,
+            "lines": lines,
+            "delivered": ok,
+            "channels": channels,
+        },
+    )
+    return ok
+
+
 def followed_insiders(path: Path) -> list[str]:
     """The insiders the user follows: everyone with a person alarm, in the
     order the alarms were set, each once."""

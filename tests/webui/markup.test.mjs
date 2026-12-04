@@ -48,7 +48,7 @@ test("every range option maps to a query the loader understands", () => {
   }
 });
 
-test("the tabs read Companies / Insiders / Graph / Interviews / Alarms / Chart", () => {
+test("the tabs read Companies / Insiders / Graph / Stakes / Interviews / Alarms / Chart", () => {
   const tabs = [...html.matchAll(/<button data-view="(\w+)"[^>]*>([^<]+)<\/button>/g)].map((m) => [
     m[1],
     m[2],
@@ -57,6 +57,7 @@ test("the tabs read Companies / Insiders / Graph / Interviews / Alarms / Chart",
     ["companies", "Companies"],
     ["insiders", "Insiders"],
     ["graph", "Graph"],
+    ["stakes", "Stakes"],
     ["interviews", "Interviews"],
     ["alarms", "Alarms"],
     ["chart", "Chart"],

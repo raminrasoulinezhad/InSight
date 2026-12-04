@@ -97,6 +97,18 @@ def parse_money(text: str) -> tuple[float | None, str]:
         return None, currency
 
 
+def price_is_share_count(price: float | None, shares: int | None) -> bool:
+    """True when a unit price is the share count typed into the price column.
+
+    SEDI's price cell is sometimes the quantity again (500,000 shares at
+    500,000). A real price can equal a small lot (62 shares at 62 dollars), so
+    only a price of 1,000 or more is treated as that mistake.
+    """
+    if price is None or not shares:
+        return False
+    return abs(price) >= 1000 and abs(price - abs(shares)) < 0.001
+
+
 def parse_int(text: str) -> int | None:
     if not text:
         return None

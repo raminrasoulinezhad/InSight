@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import store
+from .models import price_is_share_count
 
 # ---- access cache -------------------------------------------------------------
 # Search over names/companies is the app's main job, and every /api/data and
@@ -478,6 +479,28 @@ def drop_congress_trades(records: list[Rec]) -> list[Rec]:
     ]
 
 
+def drop_share_count_prices(records: list[Rec]) -> list[Rec]:
+    """Blank a unit price that is really the share count, and the total it invented.
+
+    Already-saved SEDI rows keep the mistake until the next fetch, and a later
+    fetch does not replace them because the corrected total is a different row.
+    Clearing it here is what the screen and the alerts read.
+    """
+    cleaned: list[Rec] = []
+    for rec in records:
+        price = rec.get("avg_price")
+        shares = rec.get("shares")
+        if (
+            isinstance(price, int | float)
+            and isinstance(shares, int)
+            and price_is_share_count(float(price), shares)
+        ):
+            cleaned.append({**rec, "avg_price": None, "total_value": None})
+        else:
+            cleaned.append(rec)
+    return cleaned
+
+
 def load_all_records(data_dir: Path) -> list[Rec]:
     """Every dated data file as one deduplicated record set.
 
@@ -502,7 +525,7 @@ def load_all_records(data_dir: Path) -> list[Rec]:
             return hit[1]
 
     records, _manifest = store.sync(data_dir, _txn_key)
-    records = drop_congress_trades(drop_cross_source_twins(records))
+    records = drop_share_count_prices(drop_congress_trades(drop_cross_source_twins(records)))
 
     with _CACHE_LOCK:
         _records_cache[key] = (sig, records)

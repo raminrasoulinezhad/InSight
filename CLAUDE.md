@@ -13,10 +13,17 @@ data services.
 - **Insiders tab** — the same data re-sliced by *person*, spanning every scraped
   company (watchlist or not). Served by `/api/insiders`; `/api/people` is kept as
   an alias for the old name.
-- **Graph tab** — the insiders with a bell, and the companies at least two of
-  them have traded in the last two years. A higher shared count is drawn larger.
-  A company only one of them trades is left off. Clicking a name opens that
-  insider or company.
+- **Graph tab** — the insiders and stake holders with a bell, and the companies
+  at least two of them meet on (a trade in the last two years, or a quarter-end
+  holding). A higher shared count is drawn larger. A company only one of them
+  touches is left off. Clicking a name opens that insider, holder, or company.
+- **Stakes tab** — quarter-end holdings from SEC Form 13F for filers you add by
+  name (a firm or a person, the same two kinds as an insider). A bell is the
+  person alarm, and it fires when a later quarter changes the share count. The
+  date in the alert is the quarter end, and the text says it is a holding, not
+  a trade. Refresh and Fetch all page the SEC's 13F search and store every
+  filer name for the latest quarter. Holdings are fetched only for a filer
+  you add. A saved filer is refreshed the same way.
 - **Cross-links + back-stack** — an insider name opens that insider, a company on
   their card opens that company; Back (and Alt+←) walks up to 10 states.
 - **Three data sources** — MarketBeat by default (unattended); **SEDI**, Canada's
