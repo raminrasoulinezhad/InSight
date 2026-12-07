@@ -48,6 +48,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -461,15 +462,42 @@ def _parse_report_rows(
     return out
 
 
+def _pick_canadian_candidate(
+    name: str, candidates: Iterable[dict[str, Any]]
+) -> tuple[str, str] | None:
+    """First Canadian listing whose name matches `name`."""
+    pick = next(
+        (
+            c
+            for c in candidates
+            if (c.get("country") or "").upper() == "CA"
+            and same_listing_name(name, str(c.get("legal_name") or c.get("name") or ""))
+        ),
+        None,
+    )
+    if pick and pick.get("ticker") and pick.get("exchange"):
+        return str(pick["exchange"]).upper(), str(pick["ticker"]).upper()
+    return None
+
+
 def resolve_tickers(
     records: list[InsiderTransaction],
     resolver: Callable[[str], list[dict[str, Any]]] | None = None,
+    *,
+    watchlist: Iterable[dict[str, Any]] = (),
+    known: dict[str, tuple[str, str]] | None = None,
+    skip_unresolved: set[str] | None = None,
 ) -> tuple[list[InsiderTransaction], list[str]]:
     """Fill in exchange/ticker on records that only carry an issuer name.
 
     An insider search gives legal names ('West Red Lake Gold Mines Ltd.') where
     the rest of the app is keyed on EXCH:TICKER, so each distinct name is looked
     up once through the same resolver the "Add a company by name" box uses.
+
+    Watchlist Canadian companies, `known` mappings (e.g. previously resolved
+    finds), and `skip_unresolved` names are checked before hitting the network;
+    remaining unknown names are looked up in parallel when using the default
+    network resolver.
 
     Returns `(records, unresolved_names)`. Records whose issuer could not be
     resolved are **returned unchanged, not dropped** — a name that TradingView
@@ -480,37 +508,81 @@ def resolve_tickers(
     Only Canadian listings are accepted: SEDI is a Canadian system, and a
     same-named US issuer would be the wrong company.
     """
-    if resolver is None:
-        from .issuers import search_issuers  # imported late: it does network I/O
+    unique_names = list(
+        dict.fromkeys(r.issuer_name for r in records if r.issuer_name and not r.ticker)
+    )
+    if not unique_names:
+        return records, []
 
-        resolver = search_issuers
+    wl_entries = [
+        (
+            _listing_words(str(c.get("name") or "")),
+            str(c.get("exchange") or "").upper(),
+            str(c.get("ticker") or "").upper(),
+        )
+        for c in watchlist
+        if is_canadian(c) and c.get("ticker") and c.get("exchange") and c.get("name")
+    ]
+    wl_entries = [w for w in wl_entries if w[0]]
+
+    def _from_watchlist(issuer_name: str) -> tuple[str, str] | None:
+        a = _listing_words(issuer_name)
+        if not a:
+            return None
+        for b, exch, ticker in wl_entries:
+            if a == b:
+                return exch, ticker
+            short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+            if len(short) >= 2 and long_[: len(short)] == short:
+                return exch, ticker
+        return None
 
     resolved: dict[str, tuple[str, str]] = {}
-    unresolved: list[str] = []
-    for name in dict.fromkeys(r.issuer_name for r in records if r.issuer_name and not r.ticker):
-        try:
-            candidates = resolver(name)
-        except Exception:
-            candidates = []
-        # The search is fuzzy and ranks loosely: "Tourmaline Oil Corp." came back
-        # Athabasca Oil first, and "West Red Lake Gold Mines" a George Weston
-        # preferred share. Taking the first Canadian hit filed trades under the
-        # wrong company, so a listing is taken only when its name is the name
-        # SEDI filed. An unmatched name stays unresolved, which says so.
-        pick = next(
-            (
-                c
-                for c in candidates
-                if (c.get("country") or "").upper() == "CA"
-                and same_listing_name(name, str(c.get("legal_name") or c.get("name") or ""))
-            ),
-            None,
-        )
-        if pick and pick.get("ticker") and pick.get("exchange"):
-            resolved[name] = (str(pick["exchange"]).upper(), str(pick["ticker"]).upper())
+    already_unresolved: set[str] = set()
+    pending: list[str] = []
+    for name in unique_names:
+        wl_hit = _from_watchlist(name)
+        if wl_hit is not None:
+            resolved[name] = wl_hit
+        elif known is not None and name in known:
+            resolved[name] = known[name]
+        elif skip_unresolved is not None and name in skip_unresolved:
+            already_unresolved.add(name)
         else:
-            unresolved.append(name)
+            pending.append(name)
 
+    if pending:
+        parallel = resolver is None and len(pending) > 1
+        lookup_fn: Callable[[str], list[dict[str, Any]]]
+        if resolver is None:
+            from .issuers import search_issuers  # imported late: it does network I/O
+
+            lookup_fn = search_issuers
+        else:
+            lookup_fn = resolver
+
+        def _lookup_one(name: str) -> tuple[str, tuple[str, str] | None]:
+            try:
+                candidates = lookup_fn(name)
+            except Exception:
+                candidates = []
+            return name, _pick_canadian_candidate(name, candidates)
+
+        if parallel:
+            with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
+                lookups = list(pool.map(_lookup_one, pending))
+        else:
+            lookups = [_lookup_one(n) for n in pending]
+
+        for name, hit in lookups:
+            if hit is not None:
+                resolved[name] = hit
+                if known is not None:
+                    known[name] = hit
+            elif skip_unresolved is not None:
+                skip_unresolved.add(name)
+
+    unresolved = [n for n in unique_names if n not in resolved or n in already_unresolved]
     for rec in records:
         if rec.ticker or rec.issuer_name not in resolved:
             continue
@@ -789,6 +861,18 @@ _SEDI_ROWS_JS = r"""
   return out;
 }
 """
+
+
+_PICKER_ROWS_JS = r"""
+(selector) => Array.from(document.querySelectorAll(selector)).map(a => {
+  const tr = a.closest('tr');
+  return tr ? (tr.innerText || '').replace(/\s+/g, ' ').trim() : '';
+})
+"""
+
+
+def _insider_history_key(name: str) -> str:
+    return f"insider:{' '.join((name or '').lower().split())}"
 
 
 class SediScraper:
@@ -1154,6 +1238,8 @@ class SediScraper:
         self._capture_dir.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", label)
         (self._capture_dir / f"{safe}.html").write_text(self._page.content(), encoding="utf-8")
+        if self._hidden():
+            return
         with contextlib.suppress(Exception):
             # Bounded: a minimized window has no on-screen surface to capture, so
             # this can sit on the default 30s timeout for every dumped page.
@@ -1374,7 +1460,7 @@ class SediScraper:
 
     # ------------------------------------------------------------------
     def fetch_insider(
-        self, name: str, known_issuers: Iterable[str] = ()
+        self, name: str, known_issuers: Iterable[str] = (), *, full: bool = False
     ) -> list[InsiderTransaction]:
         """Every filing by one insider, across every issuer — the company-first
         model turned around.
@@ -1384,6 +1470,11 @@ class SediScraper:
         in was scraped first, so a person trading somewhere off your watchlist is
         invisible — there is no signal to act on. SEDI's insider search is the one
         place that signal exists.
+
+        Once a full fetch has gone through (and `history_path` is configured),
+        later fetches ask only for the time since, less `_OVERLAP_DAYS` of overlap
+        for late filings — matching `fetch` so repeat runs do not re-pull and
+        split two years of filings for every person.
 
         `name` is the name as the app shows it ("Eric Sprott", "Nemesia
         S.a.r.l."); `insider_query` turns it into SEDI's family-name or
@@ -1396,11 +1487,17 @@ class SediScraper:
         """
         slug = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")[:40] or "insider"
         select_type, query = insider_query(name)
+        hist_key = _insider_history_key(name)
+        since = None if full else self._resumes_from(hist_key)
 
         def window(start: date | None, end: date | None, first: bool) -> list[InsiderTransaction]:
             if not self._search(select_type, query, f"insider:{slug}", start, end):
                 raise _WindowFailed
+            if self._found_nothing():
+                return []
             self._select_insider_if_needed(name, known_issuers)
+            if self._found_nothing():
+                return []
             now = datetime.now(UTC).isoformat(timespec="seconds")
             rows = self._extract_rows()
             # No issuer/exchange/ticker fallback: every company must come from
@@ -1412,30 +1509,39 @@ class SediScraper:
                 self._dump(f"itd_insider_results_{slug}")
             return records
 
-        # Always the whole window, split while cut short: the summary of what a
-        # person trades drives the suggestions, so it cannot be a recent slice.
-        def run() -> list[InsiderTransaction]:
-            records, _complete = self._split_fetch(window, None, None, f"insider:{name}")
-            return records
+        def run() -> tuple[list[InsiderTransaction], bool]:
+            return self._split_fetch(window, since, None, f"insider:{name}")
 
-        result: list[InsiderTransaction] = self._with_one_fresh_start(run, f"insider:{name}")
-        return result
+        records, complete = self._with_one_fresh_start(run, f"insider:{name}")
+        if complete:
+            self._remember(hist_key, full=since is None)
+        return records
 
-    def _select_insider_if_needed(self, name: str, known_issuers: Iterable[str] = ()) -> None:
-        """An insider search lands on a 'Select insider' picker when more than
-        one insider matches. Open the one `pick_insider_row` names; a no-op when
-        SEDI went straight to the report. Never guesses (see pick_insider_row)."""
-        page = self._page
-        views = page.locator("a[href*='SVTItdSelectInsider']")
-        n = views.count()
-        if n == 0:
-            return
+    def _picker_rows(self, selector: str, views: Any, n: int) -> list[str]:
+        """Read all picker row texts in one DOM evaluate instead of N IPC calls."""
+        with contextlib.suppress(Exception):
+            rows = self._page.evaluate(_PICKER_ROWS_JS, selector)
+            if isinstance(rows, list) and len(rows) == n:
+                return [str(r or "") for r in rows]
         rows = []
         for i in range(n):
             text = ""
             with contextlib.suppress(Exception):
                 text = views.nth(i).locator("xpath=ancestor::tr[1]").inner_text()
             rows.append(text)
+        return rows
+
+    def _select_insider_if_needed(self, name: str, known_issuers: Iterable[str] = ()) -> None:
+        """An insider search lands on a 'Select insider' picker when more than
+        one insider matches. Open the one `pick_insider_row` names; a no-op when
+        SEDI went straight to the report. Never guesses (see pick_insider_row)."""
+        page = self._page
+        selector = "a[href*='SVTItdSelectInsider']"
+        views = page.locator(selector)
+        n = views.count()
+        if n == 0:
+            return
+        rows = self._picker_rows(selector, views, n)
         pick = pick_insider_row(rows, name, known_issuers)
         if pick is None:
             raise LookupError(f"SEDI lists {n} insiders for that search, but none is {name}")
@@ -1470,16 +1576,12 @@ class SediScraper:
         is no picker. When nothing qualifies (a strict pick found no matching
         name) the picker is left alone, and the empty result says so."""
         page = self._page
-        views = page.locator("a[href*='SVTItdSelectIssuer']")
+        selector = "a[href*='SVTItdSelectIssuer']"
+        views = page.locator(selector)
         n = views.count()
         if n == 0:
             return  # already on the report (or no matches)
-        rows = []
-        for i in range(n):
-            text = ""
-            with contextlib.suppress(Exception):
-                text = views.nth(i).locator("xpath=ancestor::tr[1]").inner_text()
-            rows.append(text)
+        rows = self._picker_rows(selector, views, n)
         pick = pick_issuer_row(rows, issuer, strict)
         if pick is None:
             print(f"  SEDI: none of {n} issuers listed is {issuer!r}")

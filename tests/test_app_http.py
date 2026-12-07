@@ -887,3 +887,157 @@ class TestABotCheckWaitingOnTheUserIsSaid:
         app._sedi_notice("")
         assert app._refresh["attention"] is False
         assert "cleared" in app._refresh["message"]
+
+
+class TestPeoplePhaseOptimizations:
+    def test_people_phase_passes_history_and_merges_incremental_finds(
+        self, tmp_path: Path, monkeypatch
+    ):
+        from datetime import UTC, datetime, timedelta
+
+        from insight import finds, notify, paths, sedi
+        from insight.models import InsiderTransaction
+
+        cfg_path = tmp_path / "companies.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "companies": [
+                        {
+                            "name": "West Red Lake Gold Mines",
+                            "exchange": "TSXV",
+                            "ticker": "WRLG",
+                        }
+                    ]
+                }
+            )
+        )
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        notify_path = tmp_path / "notify.json"
+        notify.save_config(
+            notify_path,
+            {"alarms": [{"type": "person", "name": "Eric Sprott", "seen": []}]},
+        )
+        finds_path = tmp_path / "insider_finds.json"
+        old_time = (datetime.now(UTC) - timedelta(hours=5)).isoformat(timespec="seconds")
+        finds.save(
+            finds_path,
+            "Eric Sprott",
+            {
+                "searched_at": old_time,
+                "companies": [
+                    {
+                        "issuer_name": "Older Gold Corp.",
+                        "exchange": "TSE",
+                        "ticker": "OLD",
+                        "txn_count": 3,
+                        "latest_date": "2026-01-10",
+                        "resolved": True,
+                    }
+                ],
+                "unresolved": ["Unlisted Co."],
+            },
+        )
+        hist_path = tmp_path / "sedi_history.json"
+        monkeypatch.setattr(app, "CONFIG", cfg_path)
+        monkeypatch.setattr(app, "DATA_DIR", data_dir)
+        monkeypatch.setattr(paths, "notify_file", lambda: notify_path)
+        monkeypatch.setattr(paths, "insider_finds_file", lambda: finds_path)
+        monkeypatch.setattr(paths, "sedi_history_file", lambda: hist_path)
+        monkeypatch.setattr(paths, "sedi_profile_dir", lambda: tmp_path / "profile")
+        monkeypatch.setattr(paths, "sedi_debug_dir", lambda: tmp_path / "debug")
+        monkeypatch.setattr(app, "_edgar_session", lambda: None)
+
+        seen_init: list[dict] = []
+        seen_full: list[bool] = []
+
+        class FakeSedi:
+            def __init__(self, **kw):
+                seen_init.append(kw)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def fetch_insider(self, name, known=(), *, full=False):
+                seen_full.append(full)
+                return [
+                    InsiderTransaction(
+                        issuer_name="West Red Lake Gold Mines Ltd.",
+                        exchange="",
+                        ticker="",
+                        insider_name=name,
+                        insider_role="10% Holder",
+                        transaction_date="2026-10-20",
+                        transaction_type="Buy",
+                        shares=500,
+                        source="sedi",
+                    )
+                ]
+
+        monkeypatch.setattr(sedi, "SediScraper", FakeSedi)
+
+        from insight import issuers
+
+        monkeypatch.setattr(
+            issuers,
+            "search_issuers",
+            lambda *a, **k: pytest.fail("watchlist match must avoid TradingView"),
+        )
+
+        out: dict = {}
+        app._people_phase(out, max_age_hours=1.0)
+        assert out["fetched"] == 1
+        assert seen_init[0]["history_path"] == hist_path
+        assert seen_full == [False]
+
+        updated = finds.load(finds_path)["Eric Sprott"]
+        tickers = {c["ticker"] for c in updated["companies"]}
+        assert tickers == {"OLD", "WRLG"}
+        assert updated["unresolved"] == ["Unlisted Co."]
+
+    def test_search_insider_keeps_edgar_when_sedi_raises_lookup_error(
+        self, tmp_path: Path, monkeypatch
+    ):
+        from insight import finds, notify, paths
+        from insight.models import InsiderTransaction
+
+        cfg_path = tmp_path / "companies.json"
+        cfg_path.write_text(json.dumps({"companies": []}))
+        finds_path = tmp_path / "insider_finds.json"
+        notify_path = tmp_path / "notify.json"
+        notify.save_config(notify_path, {"alarms": []})
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        monkeypatch.setattr(app, "CONFIG", cfg_path)
+        monkeypatch.setattr(app, "DATA_DIR", data_dir)
+        monkeypatch.setattr(paths, "insider_finds_file", lambda: finds_path)
+        monkeypatch.setattr(paths, "notify_file", lambda: notify_path)
+
+        class FakeSedi:
+            def fetch_insider(self, name, known=(), *, full=False):
+                raise LookupError("no match on SEDI")
+
+        class FakeEdgar:
+            def fetch_insider(self, name, *, since=None):
+                return [
+                    InsiderTransaction(
+                        issuer_name="Newmont Corp",
+                        exchange="NYSE",
+                        ticker="NEM",
+                        insider_name=name,
+                        insider_role="CEO",
+                        transaction_date="2026-10-15",
+                        transaction_type="Buy",
+                        shares=100,
+                        source="edgar",
+                    )
+                ]
+
+        kept, kept_us = app._search_insider(FakeSedi(), FakeEdgar(), "Jane Doe", {})
+        assert kept == []
+        assert len(kept_us) == 1 and kept_us[0].ticker == "NEM"
+        assert finds.load(finds_path)["Jane Doe"]["companies"][0]["ticker"] == "NEM"

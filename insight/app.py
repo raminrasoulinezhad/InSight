@@ -38,7 +38,8 @@ import traceback
 import urllib.parse
 import urllib.request
 import webbrowser
-from datetime import date
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
@@ -253,6 +254,7 @@ def _do_insider_search(name: str) -> None:
             headless=False,
             profile_dir=paths.sedi_profile_dir(),
             capture_dir=paths.sedi_debug_dir(),
+            history_path=paths.sedi_history_file(),
             on_notice=_sedi_notice,
         ) as sedi:
             if edgar is not None:
@@ -592,8 +594,38 @@ def _edgar_session() -> Any:
     return EdgarScraper(paths.cache_dir() / "edgar")
 
 
+def _edgar_since_for(prior: dict[str, Any] | None) -> str | None:
+    """Overlap start date for an incremental EDGAR insider search, or None for full."""
+    if not prior:
+        return None
+    try:
+        then = datetime.fromisoformat(str(prior.get("searched_at")))
+    except (TypeError, ValueError):
+        return None
+    if (datetime.now(UTC) - then).days >= 90:
+        return None
+    return (then.date() - timedelta(days=30)).isoformat()
+
+
+def _fetch_edgar_insider(edgar: Any, name: str, since: str | None) -> list[Any]:
+    if since:
+        try:
+            return edgar.fetch_insider(name, since=since)
+        except TypeError:
+            pass
+    return edgar.fetch_insider(name)
+
+
 def _search_insider(
-    sedi: Any, edgar: Any, name: str, saved: dict[str, Any]
+    sedi: Any,
+    edgar: Any,
+    name: str,
+    saved: dict[str, Any],
+    *,
+    watchlist: list[dict[str, Any]] | None = None,
+    known_tickers: dict[str, tuple[str, str]] | None = None,
+    unresolved_session: set[str] | None = None,
+    existing_records: list[dict[str, Any]] | None = None,
 ) -> tuple[list[Any], list[Any]]:
     """One followed insider, in Canada (SEDI) and the US (EDGAR): match issuers
     to tickers, save what was found, and return (sedi, edgar) records that have
@@ -603,23 +635,93 @@ def _search_insider(
     them. An EDGAR failure never costs the SEDI result; a SEDI block raises."""
     from . import edgar as sec
     from . import finds, notify
+    from .aggregate import _person_key, _txn_key, load_all_records
     from .issuers import load_watchlist
+    from .marketbeat import BotBlocked, BrowserGone
     from .sedi import align_to_watchlist, resolve_tickers
 
-    watchlist = load_watchlist(CONFIG).get("companies") or []
-    known = [c.get("issuer_name", "") for c in (saved.get(name) or {}).get("companies") or []]
-    records = sedi.fetch_insider(name, known)
-    records, unresolved = resolve_tickers(records) if records else (records, [])
-    align_to_watchlist(records, watchlist)
-    us: list[Any] = []
+    if watchlist is None:
+        watchlist = load_watchlist(CONFIG).get("companies") or []
+    prior = saved.get(name) if name in saved and saved.get(name) else None
+    known = [c.get("issuer_name", "") for c in (prior or {}).get("companies") or []]
+    edgar_since = _edgar_since_for(prior)
+
+    edgar_pool: ThreadPoolExecutor | None = None
+    edgar_future = None
     if edgar is not None:
+        edgar_pool = ThreadPoolExecutor(max_workers=1)
+        edgar_future = edgar_pool.submit(_fetch_edgar_insider, edgar, name, edgar_since)
+
+    def _collect_edgar() -> list[Any]:
+        if edgar_future is None:
+            return []
         try:
-            us = sec.align_to_watchlist(edgar.fetch_insider(name), watchlist)
+            return sec.align_to_watchlist(edgar_future.result(), watchlist)
         except Exception as e:  # EDGAR down or slow: SEDI's answer still stands
             print(f"  [insider:{name}] EDGAR: {type(e).__name__}: {e}")
-    finds.save(paths.insider_finds_file(), name, finds.summarize(records + us, unresolved))
+            return []
+
+    us: list[Any] = []
+    try:
+        try:
+            try:
+                records = sedi.fetch_insider(name, known, full=not prior)
+            except TypeError:
+                records = sedi.fetch_insider(name, known)
+        except LookupError:
+            us = _collect_edgar()
+            if not us:
+                raise
+            records = []
+        else:
+            us = _collect_edgar()
+    except (BotBlocked, BrowserGone):
+        if edgar_pool is not None:
+            edgar_pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    finally:
+        if edgar_pool is not None:
+            edgar_pool.shutdown(wait=False)
+
+    if records:
+        try:
+            records, unresolved = resolve_tickers(
+                records,
+                watchlist=watchlist,
+                known=known_tickers,
+                skip_unresolved=unresolved_session,
+            )
+        except TypeError:
+            records, unresolved = resolve_tickers(records)
+        align_to_watchlist(records, watchlist)
+    else:
+        unresolved = []
+
     kept = [r for r in records if r.ticker]
     kept_us = [r for r in us if r.ticker]
+    if prior:
+        if existing_records is None:
+            pkey = _person_key(name)
+            base_recs = [
+                r
+                for r in load_all_records(DATA_DIR)
+                if _person_key(str(r.get("insider_name") or "")) == pkey
+            ]
+        else:
+            base_recs = list(existing_records)
+        seen_keys: set[tuple[Any, ...]] = set()
+        merged_recs: list[Any] = []
+        for r in [*base_recs, *[x.to_dict() for x in kept + kept_us]]:
+            k = _txn_key(r)
+            if k not in seen_keys:
+                seen_keys.add(k)
+                merged_recs.append(r)
+        unresolved_recs = [r for r in records if not r.ticker]
+        summary = finds.summarize([*merged_recs, *unresolved_recs], unresolved)
+        summary = finds.merge(prior, summary, exact_resolved=bool(base_recs))
+    else:
+        summary = finds.summarize(records + us, unresolved)
+    finds.save(paths.insider_finds_file(), name, summary)
     if name not in saved:
         notify.absorb_into_baselines(paths.notify_file(), [r.to_dict() for r in kept + kept_us])
     return kept, kept_us
@@ -633,6 +735,8 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
     feeds the suggestions of companies to add. Returns the followed names.
     """
     from . import finds, notify
+    from .aggregate import _person_key, load_all_records
+    from .issuers import load_watchlist
     from .marketbeat import BotBlocked, BrowserGone
     from .scrape import write_outputs
     from .sedi import SediScraper
@@ -643,6 +747,18 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
     outcome.update(fetched=0, failed=0, cached=len(names) - len(due), untouched=0, stopped="")
     if not due:
         return names
+
+    watchlist = load_watchlist(CONFIG).get("companies") or []
+    known_tickers = finds.known_tickers(saved)
+    unresolved_session: set[str] = set()
+    by_person: dict[str, list[dict[str, Any]]] | None = None
+    if any(n in saved and saved.get(n) for n in due):
+        by_person = {}
+        for r in load_all_records(DATA_DIR):
+            pkey = _person_key(str(r.get("insider_name") or ""))
+            if pkey:
+                by_person.setdefault(pkey, []).append(r)
+
     canada: dict[str, list[Any]] = {}
     us: dict[str, list[Any]] = {}
     edgar = _edgar_session()
@@ -650,14 +766,25 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
         headless=False,
         profile_dir=paths.sedi_profile_dir(),
         capture_dir=paths.sedi_debug_dir(),
+        history_path=paths.sedi_history_file(),
         on_notice=_sedi_notice,
     ) as sedi:
         if edgar is not None:
             edgar.__enter__()
         for i, name in enumerate(due):
             _progress(i, len(due), name)
+            existing = by_person.get(_person_key(name), []) if by_person is not None else None
             try:
-                found, found_us = _search_insider(sedi, edgar, name, saved)
+                found, found_us = _search_insider(
+                    sedi,
+                    edgar,
+                    name,
+                    saved,
+                    watchlist=watchlist,
+                    known_tickers=known_tickers,
+                    unresolved_session=unresolved_session,
+                    existing_records=existing,
+                )
                 for r in found:
                     canada.setdefault(f"{r.exchange}:{r.ticker}", []).append(r)
                 for r in found_us:

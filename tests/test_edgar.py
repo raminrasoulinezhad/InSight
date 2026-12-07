@@ -11,6 +11,7 @@ No network: the client takes an opener, and the scraper a fake client.
 
 from __future__ import annotations
 
+import json
 import urllib.error
 from pathlib import Path
 from typing import ClassVar
@@ -270,6 +271,38 @@ class TestTheScraper:
         wl = [{"name": "Newmont Corporation", "exchange": "NYSE", "ticker": "NEM"}]
         edgar.align_to_watchlist(recs, wl)
         assert {r.issuer_name for r in recs} == {"Newmont Corporation"}
+
+    def test_fetch_insider_forwards_incremental_since(self):
+        seen_since: list[str] = []
+
+        class RecordingClient(FakeClient):
+            def filings_for(self, cik, since):
+                seen_since.append(since)
+                return self._filings
+
+        with edgar.EdgarScraper(Path("."), client=RecordingClient()) as s:
+            s.fetch_insider("Peter Toth", since="2026-09-01")
+        assert seen_since == ["2026-09-01"]
+
+    def test_listings_are_cached_per_client_instance(self, tmp_path: Path):
+        calls = 0
+
+        def opener(req, timeout):
+            nonlocal calls
+            calls += 1
+            return json.dumps({"data": [[1164727, "NEWMONT", "NEM", "NYSE"]]}).encode()
+
+        c = edgar.EdgarClient(
+            "me@example.com",
+            tmp_path,
+            opener=opener,
+            limiter=edgar._RateLimiter(1000.0),
+        )
+        assert c.listings()["NEM"][0] == 1164727
+        # Remove the disk file to prove the second call hits memory, not disk/network.
+        (tmp_path / "company_tickers_exchange.json").unlink()
+        assert c.listings()["NEM"][0] == 1164727
+        assert calls == 1
 
 
 class TestAlongsideTheOtherSources:

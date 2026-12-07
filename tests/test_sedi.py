@@ -1036,3 +1036,96 @@ class TestAQuietMonthIsNotAWrongName:
         h.write_text(json.dumps({"TSE:X": "2026-10-21"}))
         s = sedi.SediScraper(history_path=h)
         assert s._resumes_from("TSE:X", today=date(2026, 10, 27)) == date(2026, 9, 21)
+
+
+class TestInsiderFetchMatchesCompanySpeed:
+    def test_follow_up_insider_fetch_resumes_from_history(self, tmp_path: Path, monkeypatch):
+        h = tmp_path / "h.json"
+        s = sedi.SediScraper(history_path=h)
+        s._today = date(2026, 10, 27)
+        windows: list[tuple[date | None, date | None]] = []
+
+        def fake_search(select_type, query, label, start=None, end=None):
+            windows.append((start, end))
+            return True
+
+        monkeypatch.setattr(s, "_search", fake_search)
+        monkeypatch.setattr(s, "_found_nothing", lambda: False)
+        monkeypatch.setattr(s, "_select_insider_if_needed", lambda *a, **k: None)
+        monkeypatch.setattr(
+            s,
+            "_extract_rows",
+            lambda: [
+                ["Issuer Name:", "Athabasca Oil Corporation"],
+                ["Insider Name:", "Sprott, Eric"],
+                [
+                    "1234567",
+                    "2026-10-25",
+                    "Common Shares",
+                    "",
+                    "10 - Acquisition in the public market",
+                    "100",
+                    "$5.00",
+                ],
+            ],
+        )
+        monkeypatch.setattr(s, "_truncated", lambda recs: False)
+
+        recs1 = s.fetch_insider("Eric Sprott")
+        assert len(recs1) == 1
+        assert windows[-1] == (None, None), "first search asks for the full window"
+        saved = json.loads(h.read_text())["insider:eric sprott"]
+        assert saved["full"] == "2026-10-27"
+
+        recs2 = s.fetch_insider("Eric Sprott")
+        assert len(recs2) == 1
+        assert windows[-1] == (date(2026, 9, 27), None), "follow-up asks only for overlap"
+
+        s.fetch_insider("Eric Sprott", full=True)
+        assert windows[-1] == (None, None), "full=True ignores history"
+
+    def test_empty_insider_result_skips_dump_and_extract(self, tmp_path: Path, monkeypatch):
+        s = sedi.SediScraper(capture_dir=tmp_path)
+        dumps: list[str] = []
+        extracted: list[bool] = []
+        monkeypatch.setattr(s, "_search", lambda *a, **k: True)
+        monkeypatch.setattr(s, "_found_nothing", lambda: True)
+        monkeypatch.setattr(s, "_extract_rows", lambda: extracted.append(True) or [])
+        monkeypatch.setattr(s, "_dump", dumps.append)
+        monkeypatch.setattr(s, "_truncated", lambda recs: False)
+        assert s.fetch_insider("Nobody Here") == []
+        assert extracted == [] and dumps == []
+
+    def test_hidden_dump_skips_minimized_screenshot_timeout(self, tmp_path: Path):
+        screenshots: list[str] = []
+
+        class Page:
+            def content(self):
+                return "<html></html>"
+
+            def screenshot(self, **kw):
+                screenshots.append(kw["path"])
+
+        s = sedi.SediScraper(headless=False, start_minimized=True, capture_dir=tmp_path)
+        s._page = Page()
+        s._dump("quiet")
+        assert (tmp_path / "quiet.html").exists()
+        assert screenshots == [], "minimized window must not wait 10s on screenshot"
+
+    def test_picker_rows_reads_all_rows_in_one_evaluate(self):
+        eval_calls: list[str] = []
+
+        class Page:
+            def evaluate(self, script, selector):
+                eval_calls.append(selector)
+                return ["View ID1 Doe, Jane", "View ID2 Sprott, Eric"]
+
+        class Views:
+            def nth(self, i):
+                raise AssertionError("should not loop per-row IPC when evaluate succeeds")
+
+        s = sedi.SediScraper()
+        s._page = Page()
+        rows = s._picker_rows("a[href*='SVTItdSelectInsider']", Views(), 2)
+        assert rows == ["View ID1 Doe, Jane", "View ID2 Sprott, Eric"]
+        assert eval_calls == ["a[href*='SVTItdSelectInsider']"]

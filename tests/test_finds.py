@@ -272,3 +272,48 @@ class TestAFoundCompanyTakesTheWatchlistsExchange:
         watchlist = [{"name": "Rio Tinto", "exchange": "NYSE", "ticker": "RIO"}]
         sedi.align_to_watchlist([rec], watchlist)
         assert rec.exchange == "TSE"
+
+
+class TestIncrementalMergeAndKnownTickers:
+    def test_merge_preserves_older_companies_and_upgrades_newly_resolved(self):
+        old = finds.summarize(
+            [
+                txn("Alpha Corp.", "ALP", d="2026-01-01"),
+                txn("Tiny Venture Inc.", "", d="2026-02-01"),
+            ],
+            ["Tiny Venture Inc.", "Still Dead Corp."],
+        )
+        new = finds.summarize(
+            [
+                txn("Tiny Venture Inc.", "TVI", d="2026-10-15"),
+                txn("Beta Corp.", "BET", d="2026-10-20"),
+            ],
+            ["Other Unresolved Ltd."],
+        )
+        merged = finds.merge(old, new)
+        by_ticker = {c["ticker"]: c for c in merged["companies"]}
+        assert set(by_ticker) == {"ALP", "TVI", "BET"}
+        assert by_ticker["TVI"]["resolved"] is True
+        assert by_ticker["TVI"]["latest_date"] == "2026-10-15"
+        assert merged["unresolved"] == ["Other Unresolved Ltd.", "Still Dead Corp."]
+
+    def test_known_tickers_extracts_only_resolved_canadian_companies(self):
+        saved = {
+            "Eric Sprott": finds.summarize(
+                [
+                    txn("West Red Lake Gold Mines Ltd.", "WRLG"),
+                    txn("Unresolved Venture", ""),
+                ]
+            ),
+            "Peter Toth": {
+                "companies": [
+                    {
+                        "issuer_name": "Newmont Corp",
+                        "exchange": "NYSE",
+                        "ticker": "NEM",
+                        "resolved": True,
+                    }
+                ]
+            },
+        }
+        assert finds.known_tickers(saved) == {"West Red Lake Gold Mines Ltd.": ("TSXV", "WRLG")}

@@ -249,6 +249,59 @@ class TestResolveTickers:
         resolve_tickers(recs, lambda n: called.append(n) or [])
         assert called == [], "an already-keyed record needs no lookup"
 
+    def test_watchlist_and_known_cache_skip_network_lookups(self):
+        recs = _parse_report_rows(
+            [
+                header("Issuer Name", "West Red Lake Gold Mines Ltd."),
+                header("Insider Name", "Sprott, Eric"),
+                txn_row("1", "2026-06-01", "10 - Acquisition", "500"),
+                header("Issuer Name", "Cached Gold Corp."),
+                txn_row("2", "2026-06-02", "10 - Acquisition", "200"),
+                header("Issuer Name", "Dead Venture Inc."),
+                txn_row("3", "2026-06-03", "10 - Acquisition", "100"),
+                header("Issuer Name", "New Discovery Ltd."),
+                txn_row("4", "2026-06-04", "10 - Acquisition", "300"),
+            ],
+            "",
+            "",
+            "",
+            URL,
+            NOW,
+        )
+        watchlist = [
+            {"name": "West Red Lake Gold Mines", "exchange": "TSXV", "ticker": "WRLG"},
+            {"name": "Newmont Corp", "exchange": "NYSE", "ticker": "NEM"},
+        ]
+        known = {"Cached Gold Corp.": ("TSE", "CGC")}
+        skip = {"Dead Venture Inc."}
+        called: list[str] = []
+
+        def resolver(name: str):
+            called.append(name)
+            if name == "New Discovery Ltd.":
+                return [
+                    {
+                        "ticker": "NDL",
+                        "exchange": "TSXV",
+                        "country": "CA",
+                        "legal_name": "New Discovery Ltd.",
+                    }
+                ]
+            return []
+
+        out, unresolved = resolve_tickers(
+            recs, resolver, watchlist=watchlist, known=known, skip_unresolved=skip
+        )
+        assert called == ["New Discovery Ltd."], "only unknown names hit the network"
+        assert [(r.exchange, r.ticker) for r in out] == [
+            ("TSXV", "WRLG"),
+            ("TSE", "CGC"),
+            ("", ""),
+            ("TSXV", "NDL"),
+        ]
+        assert unresolved == ["Dead Venture Inc."]
+        assert known["New Discovery Ltd."] == ("TSXV", "NDL")
+
 
 class TestTheSearchTypeConstants:
     def test_they_match_the_live_form(self):

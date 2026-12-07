@@ -371,6 +371,8 @@ class EdgarClient:
         self._cache = cache_dir
         self._open = opener
         self._limiter = limiter
+        self._listings_lock = threading.Lock()
+        self._listings_cache: dict[str, tuple[int, str, str]] | None = None
         self.requests = 0  # for reporting how much a run cost
 
     def get(self, url: str) -> bytes:
@@ -407,16 +409,22 @@ class EdgarClient:
 
     def listings(self) -> dict[str, tuple[int, str, str]]:
         """TICKER -> (CIK, exchange code, name) for every SEC-registered listing."""
-        raw = self._daily(
-            "company_tickers_exchange.json",
-            "https://www.sec.gov/files/company_tickers_exchange.json",
-        )
-        out: dict[str, tuple[int, str, str]] = {}
-        for cik, name, ticker, exchange in raw.get("data") or []:
-            if ticker:
-                code = _SEC_EXCHANGES.get(str(exchange or "").lower(), str(exchange or "").upper())
-                out.setdefault(str(ticker).upper(), (int(cik), code, str(name or "")))
-        return out
+        with self._listings_lock:
+            if self._listings_cache is not None:
+                return self._listings_cache
+            raw = self._daily(
+                "company_tickers_exchange.json",
+                "https://www.sec.gov/files/company_tickers_exchange.json",
+            )
+            out: dict[str, tuple[int, str, str]] = {}
+            for cik, name, ticker, exchange in raw.get("data") or []:
+                if ticker:
+                    code = _SEC_EXCHANGES.get(
+                        str(exchange or "").lower(), str(exchange or "").upper()
+                    )
+                    out.setdefault(str(ticker).upper(), (int(cik), code, str(name or "")))
+            self._listings_cache = out
+            return out
 
     # -- filings ----------------------------------------------------------------------
     def filings_for(self, cik: int, since: str) -> list[tuple[str, str, str]]:
@@ -574,19 +582,22 @@ class EdgarScraper:
                 out.append(r)
         return out
 
-    def fetch_insider(self, name: str) -> list[InsiderTransaction]:
+    def fetch_insider(self, name: str, *, since: str | None = None) -> list[InsiderTransaction]:
         """Every Form 4/5 one person or organisation filed, in any US company.
 
         Records carry the ticker each filing names and the exchange SEC lists for
         it; none if EDGAR has no confident match for the name (most Canadian
-        insiders have never filed in the US)."""
+        insiders have never filed in the US). When `since` (ISO yyyy-mm-dd) is
+        supplied on an incremental refresh, only filings on or after that date
+        are read.
+        """
         owner = pick_owner(self.client.find_entities(entity_query(name)), name)
         if owner is None:
             return []
         listings = self.client.listings()
         now = datetime.now(UTC).isoformat(timespec="seconds")
         out: list[InsiderTransaction] = []
-        for _filed, accession, doc in self.client.filings_for(owner, _since(self._months)):
+        for _filed, accession, doc in self.client.filings_for(owner, since or _since(self._months)):
             url = f"https://www.sec.gov/Archives/edgar/data/{owner}/{accession.replace('-', '')}/"
             try:
                 parsed = parse_form4(
