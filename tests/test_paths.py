@@ -148,3 +148,21 @@ class TestSediPageFilename:
 
     def test_different_companies_get_different_files(self):
         assert paths.sedi_page_filename("TSE", "ATH") != paths.sedi_page_filename("TSX", "ATH")
+
+
+class TestReadJson:
+    def test_an_unreadable_file_is_moved_aside_never_read_as_empty(self, tmp_path: Path):
+        # Every loader saves its file back after a change; an empty read would
+        # write over the only copy of someone's notes.
+        p = tmp_path / "notes.json"
+        p.write_text('{"TSE:ABC": "half', encoding="utf-8")
+        assert paths.read_json(p) is None
+        assert not p.exists()
+        assert [f.read_text() for f in tmp_path.glob("notes.json.unreadable-*")] == [
+            '{"TSE:ABC": "half'
+        ]
+
+    def test_missing_is_none_and_good_is_parsed(self, tmp_path: Path):
+        assert paths.read_json(tmp_path / "nope.json") is None
+        (tmp_path / "ok.json").write_text('{"a": 1}', encoding="utf-8")
+        assert paths.read_json(tmp_path / "ok.json") == {"a": 1}

@@ -373,3 +373,15 @@ class TestATradeBothSourcesReportIsShownOnce:
     def test_without_sedi_nothing_changes(self):
         mb = [self.rec("marketbeat"), self.rec("marketbeat", shares=1)]
         assert aggregate.drop_cross_source_twins(mb) == mb
+
+
+def test_a_sedi_buy_relabelled_as_a_plan_purchase_is_shown_once():
+    from insight.aggregate import drop_relabelled_sedi_rows
+
+    base = {"exchange": "TSE", "ticker": "CVE", "insider_name": "Frank John Sixt",
+            "insider_role": "Director of Issuer", "transaction_date": "2026-09-30",
+            "shares": 329, "total_value": 72.38, "source": "sedi"}  # fmt: skip
+    old = {**base, "transaction_type": "Buy"}
+    new = {**base, "transaction_type": "Acquisition or disposition under a purchase/ownership plan"}
+    other_day = {**old, "transaction_date": "2026-10-01"}
+    assert drop_relabelled_sedi_rows([old, new, other_day]) == [new, other_day]

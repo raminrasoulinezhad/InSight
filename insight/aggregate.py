@@ -537,6 +537,35 @@ def price_looks_wrong(price: float | None, usual: float | None) -> bool:
     return not usual / PRICE_SPREAD <= price <= usual * PRICE_SPREAD
 
 
+def drop_relabelled_sedi_rows(records: list[Rec]) -> list[Rec]:
+    """Drop a saved SEDI "Buy"/"Sell" that a later fetch labels as a plan
+    purchase, gift or takeover (see `sedi._NOT_TRADE_CODES`).
+
+    The store keys on the type, so the refetched row sits beside the old one
+    instead of replacing it.
+    """
+
+    def same_trade(r: Rec) -> tuple[Any, ...]:
+        key = _txn_key(r)
+        return key[:5] + key[6:]  # everything but the type
+
+    relabelled = {
+        same_trade(r)
+        for r in records
+        if r.get("source") == "sedi"
+        and str(r.get("transaction_type") or "").lower().startswith("acquisition or disposition")
+    }
+    return [
+        r
+        for r in records
+        if not (
+            r.get("source") == "sedi"
+            and r.get("transaction_type") in ("Buy", "Sell")
+            and same_trade(r) in relabelled
+        )
+    ]
+
+
 def load_all_records(data_dir: Path) -> list[Rec]:
     """Every dated data file as one deduplicated record set.
 
@@ -561,7 +590,9 @@ def load_all_records(data_dir: Path) -> list[Rec]:
             return hit[1]
 
     records, _manifest = store.sync(data_dir, _txn_key)
-    records = drop_share_count_prices(drop_congress_trades(drop_cross_source_twins(records)))
+    records = drop_share_count_prices(
+        drop_congress_trades(drop_cross_source_twins(drop_relabelled_sedi_rows(records)))
+    )
 
     with _CACHE_LOCK:
         _records_cache[key] = (sig, records)

@@ -26,6 +26,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from .paths import read_json
+
 # Generous, but bounded: notes are a scratchpad, not a document store. A runaway
 # paste would otherwise be re-sent with every view load.
 MAX_NOTE_CHARS = 20_000
@@ -47,10 +49,7 @@ def load_notes(path: Path) -> dict[str, str]:
     A corrupt file yields {} rather than raising — a broken notes file must
     never stop the app from serving data.
     """
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
-        return {}
+    raw = read_json(path)
     if not isinstance(raw, dict):
         return {}
     return {str(k).upper(): str(v) for k, v in raw.items() if isinstance(v, str) and str(v).strip()}

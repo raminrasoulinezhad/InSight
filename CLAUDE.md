@@ -171,6 +171,11 @@ reload, Python edits need an app restart.
   file only with the SEC. Where SEDI has data, SEDI keeps the company: dual
   filers (Waste Connections) report the same vesting events to both, worded and
   split too differently to match, so fetching both doubled them.
+- **A SEDI "Buy"/"Sell" is a decision to trade.** Natures 22, 30, 47 and 70
+  (takeover tender, payroll/DRIP plan, gift, writing a derivative) keep SEDI's
+  wording and never alert; 16 (private placement) stays a Buy, since that is how
+  financiers like Sprott buy. Saved rows from before are hidden by
+  `drop_relabelled_sedi_rows` once a refetch relabels them.
 - **Official records beat MarketBeat's saved rows.** `aggregate.drop_cross_source_twins`
   drops a MarketBeat row when SEDI or EDGAR has the same trade, and
   `drop_congress_trades` drops MarketBeat's US Congress rows (role "House (…)" /
@@ -213,9 +218,12 @@ reload, Python edits need an app restart.
 - **Only this app may call its API.** `Handler._refused` answers 403 to a
   request whose `Origin` is another site or whose `Host` is not this machine:
   any page in the browser can POST to 127.0.0.1, and DNS rebinding can read it.
-- **An unreadable `store.json` or `notify.json` is moved aside, never
-  overwritten** (`*.unreadable-<time>`). Snapshots are pruned once folded, so a
-  rebuild would hold days, not years; an empty `notify.json` loses every alarm.
+- **An unreadable JSON file is moved aside, never overwritten**
+  (`*.unreadable-<time>`). Every loader reads through `paths.read_json`, which
+  does this (`store.py` has its own check): each saves its file back after a
+  change, so reading a damaged file as empty would erase notes, alarms or
+  holdings. Snapshots are pruned once folded, so a store rebuild would hold
+  days, not years.
   And `evaluate_and_notify` does nothing when there are no records at all.
 - **On-disk writes are concurrent:** the server is a `ThreadingHTTPServer`, so any
   read-modify-write of a JSON file needs a lock plus a unique temp name +

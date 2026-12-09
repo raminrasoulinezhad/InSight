@@ -554,12 +554,9 @@ def as_dict(e: Extraction) -> dict[str, Any]:
 
 def load_saved(path: Path | None = None) -> list[dict[str, Any]]:
     """Every interview run so far, newest first. Unreadable file yields []."""
-    from .paths import interviews_file
+    from .paths import interviews_file, read_json
 
-    try:
-        raw = json.loads((path or interviews_file()).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    raw = read_json(path or interviews_file())
     rows = raw.get("videos") if isinstance(raw, dict) else raw
     return [r for r in (rows or []) if isinstance(r, dict) and r.get("video_id")]
 

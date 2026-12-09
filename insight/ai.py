@@ -176,12 +176,7 @@ def _clean(value: object) -> str:
 
 def _read(path: Path) -> dict[str, dict[str, Any]]:
     """Saved choices. A missing or unreadable file means there are none."""
-    if not path.is_file():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    raw = paths.read_json(path)
     providers = raw.get("providers") if isinstance(raw, dict) else None
     if not isinstance(providers, dict):
         return {}

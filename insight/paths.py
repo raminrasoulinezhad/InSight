@@ -31,8 +31,10 @@ import json
 import os
 import re
 import sys
+import time
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 _APP = "InSight"
 
@@ -302,3 +304,21 @@ def sedi_debug_dir() -> Path:
     p = local_dir() / "sedi-debug"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def read_json(path: Path) -> Any:
+    """A saved JSON file, or None when it is missing or cannot be read.
+
+    A file that does not parse (a sync conflict, a hand edit) is moved aside to
+    `<name>.unreadable-<time>` rather than read as empty: every caller saves its
+    file back after a change, and an empty read would write over the only copy.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        path.replace(path.with_name(f"{path.name}.unreadable-{time.strftime('%Y%m%dT%H%M%S')}"))
+        return None

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import InsiderTransaction
+from .paths import read_json
 
 _WRITE_LOCK = threading.Lock()
 _CANADIAN_EXCHANGES = frozenset({"TSE", "TSX", "TSXV", "CSE", "NEO", "CNSX"})
@@ -155,10 +156,7 @@ def known_tickers(finds: Mapping[str, Mapping[str, Any]]) -> dict[str, tuple[str
 
 def load(path: Path) -> dict[str, dict[str, Any]]:
     """Every saved search; {} when unset or unreadable (never blocks the app)."""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
-        return {}
+    raw = read_json(path)
     return (
         {str(k): v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
     )

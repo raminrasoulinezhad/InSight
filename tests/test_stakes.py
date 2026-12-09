@@ -89,7 +89,7 @@ def test_two_watchlist_matches_stay_on_the_cusip():
     assert positions[0]["key"] == "CUSIP:008474108"
 
 
-def test_the_amendment_of_the_latest_quarter_wins():
+def test_the_latest_quarters_original_wins_over_its_amendment():
     chosen = pick_13f(
         [
             {"form": "13F-HR", "filed": "2026-08-06", "period": "2026-06-30", "accession": "old"},
@@ -104,7 +104,10 @@ def test_the_amendment_of_the_latest_quarter_wins():
         ]
     )
     assert chosen is not None
-    assert chosen["accession"] == "amend"
+    assert chosen["accession"] == "orig", "an amendment usually adds a few rows only"
+    only = pick_13f([{"form": "13F-HR/A", "filed": "2026-11-03", "period": "2026-09-30",
+                      "accession": "amend"}])  # fmt: skip
+    assert only is not None and only["accession"] == "amend"
 
 
 def test_one_matching_filer_is_kept_and_two_are_not():
@@ -280,3 +283,11 @@ def test_the_holdings_file_is_the_xml_that_is_not_the_cover_sheet():
     assert (
         info_table_name([{"name": "primary_doc.xml"}, {"name": "a.xml"}, {"name": "b.xml"}]) == ""
     )
+
+
+def test_a_few_early_filers_do_not_shrink_the_directory():
+    hits = [_hit(str(i), f"Fund {i}", "2026-09-30", "2026-11-01", "13F-HR") for i in range(1, 6)]
+    hits.append(_hit("9", "Early Bird", "2026-12-31", "2027-01-05", "13F-HR"))
+    period, filers = filers_for_latest_quarter(hits)
+    assert period == "2026-09-30"
+    assert len(filers) == 5

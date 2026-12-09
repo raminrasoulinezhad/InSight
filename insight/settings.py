@@ -30,6 +30,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .paths import read_json
+
 # Split by brightness, because "follow my system" needs to know which theme to
 # use for each. The two tuples together are the full set, and the UI shelves the
 # picker the same way — tests assert both halves match the stylesheet.
@@ -51,10 +53,7 @@ def load_settings(path: Path) -> dict[str, Any]:
     Never raises: an unreadable or nonsensical file means the user gets default
     styling, which is a far better failure than an app that won't load.
     """
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
-        raw = {}
+    raw = read_json(path)
     if not isinstance(raw, dict):
         raw = {}
 

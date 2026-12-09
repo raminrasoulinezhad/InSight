@@ -55,6 +55,15 @@ class TestTransactionType:
         assert sedi._transaction_type(nat, 1000, None) == "Buy"
         assert sedi._transaction_type(nat, None, 1000) == "Sell"
 
+    def test_a_plan_purchase_or_gift_is_not_a_buy(self):
+        plan = "30 - Acquisition or disposition under a purchase/ownership plan"
+        assert sedi._transaction_type(plan, 329, None).startswith("Acquisition or disposition")
+        gift = "47 - Acquisition or disposition by gift"
+        assert sedi._transaction_type(gift, None, 500) != "Sell"
+        # a private placement is how a financier buys, so it stays a Buy
+        placement = "16 - Acquisition or disposition under a prospectus exemption"
+        assert sedi._transaction_type(placement, 1000, None) == "Buy"
+
     def test_option_natures_labelled(self):
         assert (
             sedi._transaction_type("51 - Exercise of options", 5000, None) == "Exercise of options"

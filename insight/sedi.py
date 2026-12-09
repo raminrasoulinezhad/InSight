@@ -69,6 +69,10 @@ from .paths import sedi_page_filename
 # error-prone), collapsing only the "Acquisition or disposition …" natures to
 # Buy/Sell by direction so the UI's net-buyer/seller filter works.
 _MARKET_CODES = {"10", "11"}  # public-market / private acquisition-or-disposition
+# "Acquisition or disposition" natures that are not a decision to buy or sell:
+# a takeover tender, a payroll or dividend-reinvestment plan, a gift, writing a
+# derivative. As "Buy" they sent alerts like 329 Cenovus shares at 0.22.
+_NOT_TRADE_CODES = {"22", "30", "47", "70"}
 
 _DATE_FMTS = ("%Y-%m-%d", "%Y/%m/%d", "%d-%b-%Y", "%d %b %Y", "%b %d, %Y", "%B %d, %Y")
 
@@ -280,9 +284,9 @@ def _transaction_type(nature: str, acquired: int | None, disposed: int | None) -
     """Buy/Sell for market acquisitions-or-dispositions (by direction); otherwise
     SEDI's own nature wording (Grant of options, Exercise of rights, …)."""
     text = _nature_text(nature)
-    is_market = (
-        text.lower().startswith("acquisition or disposition")
-        or _nature_code(nature) in _MARKET_CODES
+    code = _nature_code(nature)
+    is_market = code not in _NOT_TRADE_CODES and (
+        text.lower().startswith("acquisition or disposition") or code in _MARKET_CODES
     )
     if is_market:
         if acquired:

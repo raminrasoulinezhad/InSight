@@ -21,11 +21,13 @@ import re
 import tempfile
 import threading
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from .paths import read_json
 from .sedi import is_organisation, same_listing_name
 
 _LOCK = threading.Lock()
@@ -76,7 +78,14 @@ def filing_rows(submissions: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def pick_13f(rows: list[dict[str, str]]) -> dict[str, str] | None:
-    """The latest quarter's 13F. An amendment of that quarter wins over the original."""
+    """The latest quarter's 13F: its latest original, an amendment only when no
+    original exists.
+
+    Most 13F-HR/A filings add a few holdings to the original rather than
+    restate it, so reading one as the whole report showed every other holding
+    as sold. shortcut: a restating amendment is missed until the next quarter;
+    read `amendmentType` from its primary_doc.xml if that ever matters.
+    """
     filed = [
         r for r in rows if r.get("form") in _13F_FORMS and r.get("period") and r.get("accession")
     ]
@@ -84,7 +93,7 @@ def pick_13f(rows: list[dict[str, str]]) -> dict[str, str] | None:
         return None
     period = max(str(r.get("period") or "") for r in filed)
     same = [r for r in filed if r.get("period") == period]
-    same.sort(key=lambda r: (str(r.get("filed") or ""), r.get("form") == "13F-HR/A"))
+    same.sort(key=lambda r: (r.get("form") != "13F-HR/A", str(r.get("filed") or "")))
     return same[-1]
 
 
@@ -253,10 +262,7 @@ def fetch_13f(client: SecClient, cik: int) -> tuple[dict[str, str], list[dict[st
 
 
 def load(path: Path) -> dict[str, Any]:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"holders": [], "directory": _directory(None)}
+    raw = read_json(path)
     if not isinstance(raw, dict):
         return {"holders": [], "directory": _directory(None)}
     holders = raw.get("holders")
@@ -499,7 +505,10 @@ def filers_for_latest_quarter(hits: list[dict[str, Any]]) -> tuple[str, list[dic
             best[int(row["cik"])] = row
     if not best:
         return "", []
-    latest = max(str(row["period"]) for row in best.values())
+    # The quarter most filers are on, not simply the newest: from January to
+    # mid-February the newest quarter has only its few early filers.
+    counts = Counter(str(row["period"]) for row in best.values())
+    latest = max(counts, key=lambda period: (counts[period], period))
     filers = [
         {"cik": row["cik"], "name": row["name"]}
         for row in best.values()

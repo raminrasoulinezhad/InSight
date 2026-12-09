@@ -65,6 +65,7 @@ from .aggregate import (
     price_looks_wrong,
     usual_prices,
 )
+from .paths import read_json
 
 _LOGO = resources.files("insight").joinpath("webui", "icon.png")
 
@@ -96,15 +97,8 @@ def load_config(path: Path) -> dict[str, Any]:
     """The alarms and channels. A file that does not parse (a sync conflict) is
     moved aside, not read as empty: the next save would otherwise write "no
     alarms" over it, and with them the email settings."""
-    stored: dict[str, Any] = {}
-    if path.exists():
-        try:
-            stored = json.loads(path.read_text())
-        except ValueError:
-            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-            path.replace(path.with_name(f"{path.name}.unreadable-{stamp}"))
-        except OSError:
-            stored = {}
+    raw = read_json(path)
+    stored: dict[str, Any] = raw if isinstance(raw, dict) else {}
     # Build fresh containers (never alias _DEFAULT's dict/list) and shallow-merge
     # the settings sections so newly-added default keys appear for old files.
     return {
@@ -709,8 +703,10 @@ def _deliver(
 # "Exercise of rights/options/warrants", "Exercise for cash", … and survives new
 # wording. Note this affects alerts ONLY — such rows still appear in the app views.
 # Shares withheld to pay the tax on vesting (SEC code F) are the same kind of
-# event, and arrive with every vesting.
-_ALERT_SKIP_WORDS = ("grant", "exercise", "withholding")
+# event, and arrive with every vesting. So are payroll and dividend-reinvestment
+# plan purchases, gifts and stock dividends (EDGAR's "Gift", SEDI's codes 30
+# and 47, "Stock dividend").
+_ALERT_SKIP_WORDS = ("grant", "exercise", "withholding", "plan", "gift", "dividend")
 
 
 def _alertable(rec: dict[str, Any]) -> bool:
