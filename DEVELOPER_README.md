@@ -44,13 +44,17 @@ Both normalize to `InsiderTransaction`, and both merge into the same deduplicate
 view. Snapshots are tagged by source (`insider_sedi_*.json`) so neither clobbers
 the other.
 
-| | **MarketBeat** (`marketbeat.py`) | **SEDI** (`sedi.py`) |
-|---|---|---|
-| Role | Default, everyday | On demand, for what MarketBeat misses |
-| Coverage | ~215 large/mid-cap TSE + US | Every Canadian filing, incl. TSXV/CSE micro-caps |
-| Authority | Aggregator, may lag days | Official CSA system, public within ~5 min |
-| Automation | Headless, unattended | **Headful only** — bot-walled |
-| Fields | Drops ownership type, nature-of-transaction codes, post-transaction balance | Full |
+SEDI (`sedi.py`) covers every Canadian filing, TSXV/CSE micro-caps included.
+SEC EDGAR (`edgar.py`) covers US Form 4s. Both run through `batch.scrape_many`
+(per-company cache, block streaks, progress).
+
+**MarketBeat was removed in Dec 2026.** From early December every run hit its
+Cloudflare wall (HTTP 403 even for a plain page fetch), and getting past that
+would mean evading its bot protection. The rows it saved stay: untagged
+snapshots `insider_YYYY-MM-DD.json` with `source: "marketbeat"`, still shown,
+still deduped against SEDI/EDGAR (`drop_cross_source_twins`) and stripped of US
+Congress rows (`drop_congress_trades`). `delisted.json`, which only MarketBeat
+filled, is still read to hide those tickers.
 
 ### Why SEDI can't be the default
 
@@ -66,7 +70,7 @@ The workaround is not to defeat the wall but to **solve it once by hand**:
 - The window is **minimized on launch** and un-minimizes itself the moment the
   wall goes up, then hides again once you have solved it. See below.
 - If the wall is up and nobody can solve it, the fetch raises `BotBlocked` and the
-  batch falls back to cache — same as the MarketBeat path.
+  batch falls back to cache.
 - Canada-only: non-Canadian targets are filtered out by `is_canadian`, which
   goes by the exchange when it is a known one and only falls back to the
   entry's country for an unknown exchange (nine US and Australian companies on
@@ -132,20 +136,14 @@ all** button or an explicit `--source sedi`, never the daily timer.
 
 #### One button for both sources
 
-**↻ Fetch all** (`POST /api/refresh?source=all`) runs one job: MarketBeat for the
-watchlist at the same time as SEDI for the Canadian companies, then EDGAR, then
-a SEDI person search for every followed insider (see below). MarketBeat has its
-own headless browser, so it overlaps the SEDI company pass; the SEDI profile is
-still opened only once, and the person search waits until that pass has closed
-it. EDGAR waits too, because it skips companies SEDI already covers and has to
-see this run's snapshot. The page shows one row per stage (MarketBeat, SEDI, SEC EDGAR, followed
-insiders) for the whole job, so a stage that has not started yet reads as
-waiting rather than as a frozen bar. A bot-check notice replaces SEDI's count
-and is flagged in the header. Both company sources, because neither is
-complete: MarketBeat misses most TSX-V names, and SEDI's report for a large
-issuer can miss officers MarketBeat lists (CNQ: 15 insiders in SEDI's data,
-several more on MarketBeat). Each phase writes its own snapshot, so a SEDI
-failure keeps whatever MarketBeat already saved.
+**↻ Fetch all** (`POST /api/refresh?source=all`) runs one job: SEDI for the
+Canadian companies, then EDGAR, then a SEDI person search for every followed
+insider (see below). EDGAR waits for SEDI because it skips companies SEDI
+already covers and has to see this run's snapshot. The page shows one row per
+stage (SEDI, SEC EDGAR, followed insiders) for the whole job, so a stage that
+has not started yet reads as waiting rather than as a frozen bar. A bot-check
+notice replaces SEDI's count and is flagged in the header. Each phase writes
+its own snapshot, so a later failure keeps what the earlier phases saved.
 
 Nothing is fetched twice:
 
@@ -157,8 +155,8 @@ Nothing is fetched twice:
   (`aggregate.drop_cross_source_twins`, keyed on company, date, first and last
   name, share count and direction). That removed 485 doubled rows.
 
-The run ends with one clause per source ("MarketBeat: 30 fetched; SEDI stopped
-after 1 of 107: …"); a message reporting a failure stays on screen.
+The run ends with one clause per source ("SEDI stopped after 1 of 107: …;
+SEC EDGAR: 3 fetched"); a message reporting a failure stays on screen.
 
 #### Followed insiders
 
@@ -210,7 +208,7 @@ so the window should not own the screen for the other 99%.
 - `--sedi-window` leaves it on screen. It still un-minimizes for a CAPTCHA
   either way, since only hiding is optional.
 
-`sedi.py` mirrors `marketbeat.py`'s split: pure, unit-tested parsing
+`sedi.py` is split into pure, unit-tested parsing
 (`_parse_report_rows`, `_report_row_to_record`, `_transaction_type`,
 `_parse_sedi_date`), plus browser glue whose selectors are best-effort — SEDI is
 a legacy Struts app. Run with `--capture-dir` to dump live HTML when a selector
@@ -319,8 +317,7 @@ wall. The evaluation is in
 - **Only the non-derivative table.** It already shows an exercise as shares
   acquired; reading the derivative table too would show it twice.
 - **Names read like the rest of the app.** "SPROTT ERIC" becomes "Eric Sprott",
-  so the cross-source twin rule and person alarms line up with MarketBeat and
-  SEDI. Codes map to words the alarm rules understand (`F` is "Tax withholding
+  so the cross-source twin rule and person alarms line up with SEDI. Codes map to words the alarm rules understand (`F` is "Tax withholding
   on vesting" and, like grants and exercises, never alerts).
 
 EDGAR also takes a watchlist company listed **outside** the US when the SEC
@@ -333,10 +330,8 @@ events to both regulators in shapes too different to match (Waste Connections:
 SEDI and EDGAR copies that *do* match are kept once, SEDI first
 (`aggregate._SOURCE_RANK`).
 
-In Fetch all, US companies go to EDGAR **instead of** MarketBeat once a contact
-is set: EDGAR is a superset, and MarketBeat's extra US rows were US Congress
-members' trades (now dropped on load, `aggregate.drop_congress_trades`).
-Without a contact, MarketBeat keeps them and the summary says EDGAR was skipped.
+Without a contact, US companies are not fetched and the summary says EDGAR was
+skipped.
 A company's first EDGAR fetch is folded into the alarms' baselines
 (`edgar.never_fetched` + `notify.absorb_into_baselines`), so two years of
 filings do not arrive as one wall of alerts. Foreign private issuers (BHP, Rio
@@ -349,8 +344,7 @@ Tinto) file no Form 4s at all; BioHarvest is Canadian, so SEDI is its source.
   [`docs/canadian-insider-data-research.md`](docs/canadian-insider-data-research.md).
   Bottom line: no free, official, person-searchable bulk feed exists.
 
-**Terms of use:** scraping MarketBeat may conflict with their ToS; SEDI's terms
-bar automated collection. For production, prefer a licensed feed.
+**Terms of use:** SEDI's terms bar automated collection. For production, prefer a licensed feed.
 
 ## LLM routing (`llm.py`)
 
@@ -458,21 +452,18 @@ inside it.
 ## The scraper CLI
 
 ```bash
-insight-scrape                              # the watchlist, via MarketBeat
-insight-scrape --tickers TSE:FNV NYSE:AEO   # ad-hoc (EXCHANGE:TICKER)
-insight-scrape --discover                   # + MarketBeat's TSE universe (~215)
+insight-scrape                              # US companies, via SEC EDGAR
+insight-scrape --tickers NYSE:AEO           # ad-hoc (EXCHANGE:TICKER)
 insight-scrape --source sedi                # official SEDI, opens a browser
 ```
 
 | Flag | Effect |
 |---|---|
 | `--config` / `--outdir` | Override the watchlist / output dir (default: app folder) |
-| `--discover [EXCH…]` | Add MarketBeat's exchange listing to the targets (default `TSE`) |
-| `--source {marketbeat,sedi}` | Data source (default `marketbeat`) |
+| `--source {edgar,sedi}` | Data source (default `edgar`) |
 | `--insider FAMILY_NAME` | Search SEDI by person, report their companies, exit |
 | `--sedi-months N` | SEDI lookback, months back from today (default 24) |
 | `--capture-dir DIR` | (sedi) dump each page's HTML + screenshot for debugging |
-| `--headful` | Visible browser — helps on flagged IPs |
 | `--sedi-window` | (sedi) leave the window on screen instead of minimizing it |
 | `--max-age H` | Reuse cache younger than H hours (default 12) |
 | `--force` / `--no-cache` | Ignore the cache / don't read or write it |
@@ -482,7 +473,7 @@ insight-scrape --source sedi                # official SEDI, opens a browser
 
 Each company is cached as one JSON per issuer under `cache/`; a re-run only
 launches the browser if something actually needs fetching. The app's **↻ Fetch
-all** reuses anything fetched in the last hour (12 hours for the TSE universe).
+all** reuses anything fetched in the last hour.
 
 ### Run it daily
 
@@ -500,7 +491,7 @@ Description=InSight daily insider-transaction scrape
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/insight-scrape --discover
+ExecStart=%h/.local/bin/insight-scrape --source edgar
 TimeoutStartSec=1800
 ```
 
@@ -707,7 +698,7 @@ while `AEO` is the apparel retailer.
 { "name": "New Found Gold Corp.", "exchange": "TSXV", "ticker": "NFG", "country": "CA", "confirmed": true }
 ```
 
-Exchange codes are MarketBeat's: `TSE`, `TSXV`, `NYSE`, `NASDAQ`.
+Exchange codes: `TSE`, `TSXV`, `CSE`, `NYSE`, `NASDAQ`.
 
 **Add by name.** `issuers.py` resolves a typed name to candidates and the app shows
 a picker — when a name is ambiguous you choose, it never silently guesses.
@@ -776,8 +767,8 @@ the progress bar is the only evidence the app has not hung.
 - `scrape_many(..., on_progress=cb)` calls `cb(done, total, label)` before each
   fetch and once at the end. `app._progress` publishes it into the job state, and
   `/api/refresh/status` grows `done`, `total` and `label`; the UI polls every 1.5 s.
-- **`total` counts only companies actually fetched, not cache hits.** A discover
-  run serves ~200 of 215 from cache in milliseconds; counting those would park
+- **`total` counts only companies actually fetched, not cache hits.** A repeat
+  run serves most companies from cache in milliseconds; counting those would park
   the bar at 93% before the slow part began.
 - **`total == 0` means "running, count unknown"** — opening the browser, or a
   cache-only run. The UI shows an animated indeterminate bar, because a
@@ -948,7 +939,7 @@ install-desktop.sh    Linux app-menu launcher installer
 insight/
   app.py              local HTTP server + API + the --window launcher
   scrape.py           insight-scrape CLI (targets, output, prune commands)
-  marketbeat.py       MarketBeat scraper (Playwright + stealth) + discovery
+  batch.py            one scraper over many companies: cache, block streaks, progress
   sedi.py             SEDI scraper (headful, persistent profile, bot-walled)
   store.py            dated snapshots -> one deduplicated, incrementally folded store
   aggregate.py        records -> company / insider views (+ in-memory access cache)

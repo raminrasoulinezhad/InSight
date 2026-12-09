@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
-from datetime import date
 from typing import Any
 
 # Tokens that indicate the "insider" is a company / fund / institution
@@ -50,7 +49,7 @@ class InsiderTransaction:
 
     # --- provenance ---
     is_issuer_buyback: bool = False  # the company trading its own stock
-    source: str = ""  # marketbeat | sedi
+    source: str = ""  # sedi | edgar (marketbeat in old records)
     source_url: str = ""
     scraped_at: str = ""  # ISO timestamp set by the scraper
 
@@ -115,19 +114,5 @@ def parse_int(text: str) -> int | None:
     num = re.sub(r"[^0-9\-]", "", text.replace(",", ""))
     try:
         return int(num) if num not in ("", "-") else None
-    except ValueError:
-        return None
-
-
-def parse_us_date(text: str) -> str | None:
-    """'3/24/2026' -> '2026-03-24'."""
-    if not text:
-        return None
-    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)
-    if not m:
-        return None
-    mm, dd, yyyy = (int(x) for x in m.groups())
-    try:
-        return date(yyyy, mm, dd).isoformat()
     except ValueError:
         return None

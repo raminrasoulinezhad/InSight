@@ -69,7 +69,6 @@ class TestAppDir:
         root = paths.app_dir()
         for getter in (
             paths.config_file,
-            paths.delisted_file,
             paths.settings_file,
             paths.notes_file,
             paths.notify_file,
@@ -96,7 +95,6 @@ class TestAppDir:
         as_platform(monkeypatch, "linux")
         named = [
             paths.config_file(),
-            paths.delisted_file(),
             paths.settings_file(),
             paths.notes_file(),
             paths.notify_file(),

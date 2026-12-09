@@ -20,15 +20,15 @@ from pathlib import Path
 
 import pytest
 
-from insight import marketbeat
-from insight.marketbeat import BotBlocked, CompanyDelisted, scrape_many
+from insight import batch
+from insight.batch import BotBlocked, scrape_many
 from insight.models import InsiderTransaction
 
 
 @pytest.fixture(autouse=True)
 def no_politeness_delay(monkeypatch):
     """scrape_many sleeps 1 s between requests; a 3-company test needn't."""
-    monkeypatch.setattr(marketbeat.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(batch.time, "sleep", lambda _s: None)
 
 
 def txn(ticker: str = "ABC") -> InsiderTransaction:
@@ -78,6 +78,7 @@ def run(targets, *, fail_on=None, **kw) -> list[tuple[int, int, str]]:
     seen: list[tuple[int, int, str]] = []
     scrape_many(
         targets,
+        source="t",
         scraper_factory=lambda: FakeScraper(fail_on),
         on_progress=lambda done, total, label: seen.append((done, total, label)),
         **kw,
@@ -112,10 +113,11 @@ class TestTheCount:
 
 class TestTheDenominator:
     def test_cache_hits_are_not_counted(self, tmp_path: Path):
-        # A discover run serves most companies from cache in milliseconds. If
+        # A run serves most companies from cache in milliseconds. If
         # they counted, the bar would jump to ~93% and then sit there for the
         # entire slow part — worse than no bar.
-        marketbeat._write_cache(tmp_path, "TSE:CACHED", [txn("CACHED")])
+        (tmp_path / "t").mkdir()
+        batch._write_cache(tmp_path / "t", "TSE:CACHED", [txn("CACHED")])
         seen = run(
             [target("CACHED"), target("FRESH")],
             cache_dir=tmp_path,
@@ -126,7 +128,8 @@ class TestTheDenominator:
 
     def test_an_all_cached_run_still_reports(self, tmp_path: Path):
         # Otherwise the UI is left on its indeterminate bar with no work coming.
-        marketbeat._write_cache(tmp_path, "TSE:A", [txn("A")])
+        (tmp_path / "t").mkdir()
+        batch._write_cache(tmp_path / "t", "TSE:A", [txn("A")])
         seen = run([target("A")], cache_dir=tmp_path, max_age_hours=12.0)
         assert seen == [(0, 0, "")]
 
@@ -137,10 +140,10 @@ class TestTheDenominator:
 class TestItNeverBreaksTheScrape:
     def test_a_failing_company_still_advances_the_bar(self):
         # A stalled bar is read as a hung app, so a company that blocks or is
-        # delisted must still tick over.
+        # errors must still tick over.
         seen = run(
             [target("A"), target("B"), target("C")],
-            fail_on={"B": BotBlocked("walled"), "C": CompanyDelisted("gone")},
+            fail_on={"B": BotBlocked("walled"), "C": RuntimeError("gone")},
         )
         assert [(d, t) for d, t, _ in seen] == [(0, 3), (1, 3), (2, 3), (3, 3)]
 
@@ -152,6 +155,7 @@ class TestItNeverBreaksTheScrape:
 
         got = scrape_many(
             [target("A"), target("B")],
+            source="t",
             scraper_factory=lambda: FakeScraper(),
             on_progress=boom,
         )
@@ -159,14 +163,19 @@ class TestItNeverBreaksTheScrape:
         assert all(len(v) == 1 for v in got.values())
 
     def test_omitting_the_callback_is_fine(self):
-        got = scrape_many([target("A")], scraper_factory=lambda: FakeScraper())
+        got = scrape_many([target("A")], source="t", scraper_factory=lambda: FakeScraper())
         assert list(got) == ["TSE:A"]
 
     def test_the_gap_between_companies_can_be_shortened(self, monkeypatch):
-        # SEDI passes a half-second gap. MarketBeat leaves the default alone.
+        # SEDI passes a half-second gap.
         slept: list[float] = []
-        monkeypatch.setattr(marketbeat.time, "sleep", lambda s: slept.append(s))
-        scrape_many([target("A"), target("B")], scraper_factory=lambda: FakeScraper(), pause_s=0.5)
+        monkeypatch.setattr(batch.time, "sleep", lambda s: slept.append(s))
+        scrape_many(
+            [target("A"), target("B")],
+            source="t",
+            scraper_factory=lambda: FakeScraper(),
+            pause_s=0.5,
+        )
         assert slept == [0.5, 0.5]
 
 
@@ -176,7 +185,7 @@ class TestABlockedSessionStopsTheBatch:
 
     def scrape(self, targets, fail_on):
         fake = FakeScraper(fail_on)
-        got = scrape_many(targets, scraper_factory=lambda: fake)
+        got = scrape_many(targets, source="t", scraper_factory=lambda: fake)
         return fake.fetched, got
 
     def test_a_fatal_block_stops_at_once(self):
@@ -206,9 +215,11 @@ class TestABlockedSessionStopsTheBatch:
         cache = tmp_path / "cache"
         cache.mkdir()
         targets = [target(t) for t in "AB"]
-        scrape_many(targets, scraper_factory=lambda: FakeScraper(), cache_dir=cache)
+        scrape_many(targets, source="t", scraper_factory=lambda: FakeScraper(), cache_dir=cache)
         fake = FakeScraper({"A": BotBlocked("dead", fatal=True)})
-        got = scrape_many(targets, scraper_factory=lambda: fake, cache_dir=cache, force=True)
+        got = scrape_many(
+            targets, source="t", scraper_factory=lambda: fake, cache_dir=cache, force=True
+        )
         assert fake.fetched == ["A"]
         assert [r.ticker for r in got["TSE:B"]] == ["B"], "B was not fetched, so its cache stands"
         assert [r.ticker for r in got["TSE:A"]] == ["A"], "a block never empties the cache"
@@ -217,9 +228,11 @@ class TestABlockedSessionStopsTheBatch:
 class TestAClosedBrowserStopsTheBatch:
     def test_nothing_after_the_browser_closes_is_attempted(self):
         # It used to fail all 131 remaining companies, instantly, one by one.
-        fake = FakeScraper({"B": marketbeat.BrowserGone("the SEDI browser window was closed")})
+        fake = FakeScraper({"B": batch.BrowserGone("the SEDI browser window was closed")})
         out: dict = {}
-        scrape_many([target(t) for t in "ABCD"], scraper_factory=lambda: fake, outcome=out)
+        scrape_many(
+            [target(t) for t in "ABCD"], source="t", scraper_factory=lambda: fake, outcome=out
+        )
         assert fake.fetched == ["A", "B"]
         assert out == {
             "fetched": 1,
@@ -233,13 +246,19 @@ class TestAClosedBrowserStopsTheBatch:
 class TestTheOutcomeSaysWhatReallyHappened:
     def test_a_clean_run(self):
         out: dict = {}
-        scrape_many([target(t) for t in "AB"], scraper_factory=lambda: FakeScraper(), outcome=out)
+        scrape_many(
+            [target(t) for t in "AB"],
+            source="t",
+            scraper_factory=lambda: FakeScraper(),
+            outcome=out,
+        )
         assert out == {"fetched": 2, "failed": 0, "cached": 0, "untouched": 0, "stopped": ""}
 
     def test_failures_are_counted_even_though_cache_fills_them_in(self):
         out: dict = {}
         scrape_many(
             [target(t) for t in "ABC"],
+            source="t",
             scraper_factory=lambda: FakeScraper({"B": RuntimeError("boom")}),
             outcome=out,
         )

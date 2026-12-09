@@ -56,21 +56,19 @@ test("a bot check replaces the company count", () => {
   assert.equal(text, "SEDI needs you");
 });
 
-test("rendering the four stages shows each of them", () => {
+test("rendering the three stages shows each of them", () => {
   const shown = renderPhases([
-    { name: "MarketBeat", state: "running", done: 2, total: 10, label: "Gold Co", detail: "" },
-    { name: "SEDI", state: "running", done: 0, total: 0, label: "", detail: "opening the browser" },
+    { name: "SEDI", state: "running", done: 2, total: 10, label: "Gold Co", detail: "" },
     { name: "SEC EDGAR", state: "waiting", done: 0, total: 0, label: "", detail: "" },
     { name: "Followed insiders", state: "waiting", done: 0, total: 0, label: "", detail: "" },
   ], false);
   assert.equal(shown, true);
   const html = el("phases").innerHTML;
   assert.equal(el("phases").classList.contains("hidden"), false);
-  for (const name of ["MarketBeat", "SEDI", "SEC EDGAR", "Followed insiders"]) {
+  for (const name of ["SEDI", "SEC EDGAR", "Followed insiders"]) {
     assert.ok(html.includes(name), name);
   }
   assert.ok(html.includes("3 of 10 Gold Co"));
-  assert.ok(html.includes("opening the browser"));
   assert.ok(html.includes("waiting"));
 });
 

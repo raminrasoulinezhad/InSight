@@ -70,7 +70,7 @@ class TestEntryLocation:
         as_platform(monkeypatch, "sunos5")
         with pytest.raises(autostart.UnsupportedPlatform):
             autostart.entry_path()
-        assert autostart.is_enabled() is False
+        assert autostart.status()["enabled"] is False
         assert autostart.status()["supported"] is False
 
 
@@ -78,16 +78,16 @@ class TestEnableDisable:
     @pytest.mark.parametrize("platform", PLATFORMS)
     def test_round_trip(self, home: Path, monkeypatch, platform):
         as_platform(monkeypatch, platform)
-        assert autostart.is_enabled() is False
+        assert autostart.status()["enabled"] is False
 
         ok, msg = autostart.enable()
         assert ok, msg
-        assert autostart.is_enabled() is True
+        assert autostart.status()["enabled"] is True
         assert autostart.entry_path().exists()
 
         ok, _ = autostart.disable()
         assert ok
-        assert autostart.is_enabled() is False
+        assert autostart.status()["enabled"] is False
         assert not autostart.entry_path().exists()
 
     @pytest.mark.parametrize("platform", PLATFORMS)

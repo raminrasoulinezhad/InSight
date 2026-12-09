@@ -309,7 +309,7 @@ class TestTheScrapeProgressBar:
         """
         release = threading.Event()
 
-        def fake_refresh(discover=False, source="marketbeat"):
+        def fake_refresh(source="all"):
             app._progress(1, 3, "Beta Inc")  # one of three done -> 33%
             release.wait(timeout=15)
             app._progress(3, 3, "")

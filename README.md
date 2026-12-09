@@ -94,21 +94,22 @@ itself.
 
 ## 3. Where the data comes from
 
-InSight has three sources. **MarketBeat** is the everyday one; **SEDI** and
-**SEC EDGAR** are the official Canadian and US records. **↻ Fetch all** runs
-all three.
+InSight reads the two official records: **SEDI** for Canadian companies and
+**SEC EDGAR** for US ones. **↻ Fetch all** runs both. (MarketBeat was a third
+source until Dec 2026, when it began refusing automated access; trades already
+saved from it still show.)
 
-| | MarketBeat (default) | SEDI (Canada) | SEC EDGAR (US) |
-|---|---|---|---|
-| **Covers** | Large and mid-cap TSX names | *Every* Canadian filing, incl. TSX-V and CSE micro-caps | *Every* US Form 4 (buys, sales, grants, exercises) |
-| **Speed** | Automatic, unattended | Drives a minimized browser; may ask you to solve a CAPTCHA once | Automatic, unattended; ~3 min for a first fetch, seconds after |
-| **Needs** | Nothing | Nothing | A contact email in `.env` (`INSIGHT_SEC_CONTACT`); no account, no key |
-| **Use it** | **↻ Fetch all**, or `insight-scrape` | **↻ Fetch all**, or `insight-scrape --source sedi` | **↻ Fetch all**, or `insight-scrape --source edgar` |
+| | SEDI (Canada) | SEC EDGAR (US) |
+|---|---|---|
+| **Covers** | *Every* Canadian filing, incl. TSX-V and CSE micro-caps | *Every* US Form 4 (buys, sales, grants, exercises) |
+| **Speed** | Drives a minimized browser; may ask you to solve a CAPTCHA once | Automatic, unattended; ~3 min for a first fetch, seconds after |
+| **Needs** | Nothing | A contact email in `.env` (`INSIGHT_SEC_CONTACT`); no account, no key |
+| **Use it** | **↻ Fetch all**, or `insight-scrape --source sedi` | **↻ Fetch all**, or `insight-scrape` |
 
 The SEC asks every automated client to name a contact email, so it can ask a
 misbehaving tool to slow down before blocking it. InSight sends it only to
-sec.gov and stays at half the SEC's speed limit. Without one, US companies stay
-on MarketBeat.
+sec.gov and stays at half the SEC's speed limit. Without one, US companies are
+not fetched.
 
 SEDI is Canada's official insider-filing system — the authoritative source, and
 the only one that sees small venture names. It is bot-protected, so it can't run
@@ -124,8 +125,7 @@ unattended:
 - Where a company has a saved SEDI report, a **⛏ SEDI report** link appears on
   its card and opens the official page.
 
-Both sources merge into the same view, so you can use either or both. Keep
-MarketBeat for the daily habit and reach for SEDI when a company shows up empty.
+Both sources merge into the same view.
 
 ### Interviews 🎙
 
@@ -278,8 +278,8 @@ insight-scrape --prune-browser-cache  # clear the browser caches
 
 ## Good to know
 
-- **Coverage** — MarketBeat covers large caps well; small TSX-V names may show as
-  empty cards. **↻ Fetch all** also asks SEDI, which covers them.
+- **Coverage** — Canadian and US listings only. A company listed elsewhere (ASX,
+  LSE) has no source and shows an empty card.
 - **Freshness** — numbers may lag the official source by a day or two. Good for
   spotting trends, not for split-second decisions.
 

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from . import paths, storage
-from .marketbeat import BotBlocked, discover_tickers, scrape_many
+from .batch import BotBlocked, scrape_many
 from .models import InsiderTransaction
 from .sedi import SediScraper
 
@@ -53,11 +53,12 @@ def write_outputs(
     results: dict[str, list[InsiderTransaction]],
     outdir: Path,
     run_date: str,
-    source: str = "marketbeat",
+    source: str,
 ) -> None:
-    """Write the dated snapshot. Non-default sources get a filename tag
-    (insider_sedi_YYYY-MM-DD.json) so they merge into the app's deduped view via
-    the insider_*.json glob without clobbering another source's snapshot.
+    """Write the dated snapshot, tagged by source (insider_sedi_YYYY-MM-DD.json)
+    so it merges into the app's deduped view via the insider_*.json glob without
+    clobbering another source's snapshot. Untagged files are MarketBeat's, from
+    before it was removed; they are still read.
 
     Only JSON is written. Earlier versions also emitted a flat `.csv` and a
     `by_ticker/` directory of per-company CSVs, but nothing ever read them back:
@@ -67,10 +68,8 @@ def write_outputs(
     them by hand when convenient.
     """
     outdir.mkdir(parents=True, exist_ok=True)
-    tag = "" if source == "marketbeat" else f"{source}_"
-
     all_rows: list[dict[str, Any]] = [r.to_dict() for recs in results.values() for r in recs]
-    (outdir / f"insider_{tag}{run_date}.json").write_text(json.dumps(all_rows, indent=2))
+    (outdir / f"insider_{source}_{run_date}.json").write_text(json.dumps(all_rows, indent=2))
 
 
 def summarize(results: dict[str, list[InsiderTransaction]]) -> None:
@@ -254,24 +253,15 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Collect insider transactions.")
     ap.add_argument("--config", default=None, help="watchlist JSON (default: per-user app folder)")
     ap.add_argument("--tickers", nargs="*", default=[], help="EXCH:TICKER specs, overrides config")
-    ap.add_argument(
-        "--discover",
-        nargs="*",
-        default=None,
-        metavar="EXCH",
-        help="auto-discover MarketBeat's ticker universe for these exchanges "
-        "(default TSE if none given) and scrape them in addition to the watchlist; "
-        "e.g. --discover TSE",
-    )
     ap.add_argument("--outdir", default=None, help="output dir (default: per-user app folder)")
     ap.add_argument(
         "--source",
-        choices=["marketbeat", "sedi", "edgar"],
-        default="marketbeat",
-        help="data source (default: marketbeat). 'sedi' = Canada's official SEDI, "
-        "covers small TSX-V names but runs a visible browser and may need you to "
-        "solve a one-time CAPTCHA. 'edgar' = the SEC's official Form 4 record for "
-        "US companies; needs INSIGHT_SEC_CONTACT (a contact email) in .env",
+        choices=["sedi", "edgar"],
+        default="edgar",
+        help="data source (default: edgar). 'edgar' = the SEC's official Form 4 "
+        "record for US companies; needs INSIGHT_SEC_CONTACT (a contact email) in "
+        ".env. 'sedi' = Canada's official SEDI; runs a visible browser and may "
+        "need you to solve a one-time CAPTCHA",
     )
     ap.add_argument(
         "--months",
@@ -284,9 +274,6 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         metavar="DIR",
         help="(sedi) dump each fetched page's HTML/screenshot to DIR for debugging selectors",
-    )
-    ap.add_argument(
-        "--headful", action="store_true", help="run a visible browser (helps on flagged IPs)"
     )
     ap.add_argument(
         "--sedi-window",
@@ -365,17 +352,6 @@ def main(argv: list[str] | None = None) -> int:
     run_date = date.today().isoformat()
     print(f"InSight insider scrape — {run_date}")
 
-    # Optionally widen the universe with MarketBeat's per-exchange ticker lists,
-    # merged with (and de-duplicated against) the watchlist/CLI targets.
-    if args.discover is not None:
-        print("Discovering ticker universe from MarketBeat…")
-        seen = {f"{t['exchange'].upper()}:{t['ticker'].upper()}" for t in targets}
-        for d in discover_tickers(args.discover or ["TSE"]):
-            key = f"{d['exchange']}:{d['ticker']}"
-            if key not in seen:
-                targets.append(d)
-                seen.add(key)
-
     if len(targets) <= 25:
         print(f"Targets: {', '.join(t['exchange'] + ':' + t['ticker'] for t in targets)}\n")
     else:
@@ -383,8 +359,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.source == "sedi":
         # SEDI is bot-walled: force a visible browser + persistent profile so a
-        # one-time CAPTCHA solve sticks. Its delisted-detection doesn't apply
-        # (no per-ticker insider URL to redirect), so no delisted file is passed.
+        # one-time CAPTCHA solve sticks.
         from .sedi import SEDI_PAUSE_S, is_canadian
 
         capture = Path(args.capture) if args.capture else None
@@ -411,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         # The browser has closed, so its caches are safe to drop. The session
         # cookie that carries the solved CAPTCHA is never touched.
         _prune_browser_caches(paths.sedi_profile_dir(), quiet=True)
-    elif args.source == "edgar":
+    else:
         from .edgar import EdgarScraper, is_us, never_fetched
         from .notify import absorb_into_baselines
 
@@ -431,18 +406,9 @@ def main(argv: list[str] | None = None) -> int:
         absorb_into_baselines(
             paths.notify_file(), [r.to_dict() for k in first for r in results.get(k) or []]
         )
-    else:
-        results = scrape_many(
-            targets,
-            headless=not args.headful,
-            cache_dir=cache_dir,
-            max_age_hours=args.max_age,
-            force=args.force,
-            delisted_path=paths.delisted_file(),
-        )
     write_outputs(results, outdir, run_date, source=args.source)
     summarize(results)
-    print(f"\nWrote: {outdir}/insider_{run_date}.json")
+    print(f"\nWrote: {outdir}/insider_{args.source}_{run_date}.json")
 
     # Fold the new snapshot into the store and drop the copies it made
     # redundant. Doing it here rather than behind a flag is the point: snapshots

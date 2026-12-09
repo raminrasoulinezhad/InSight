@@ -563,3 +563,41 @@ class TestRecentRuns:
 
     def test_no_log_is_no_runs(self, tmp_path):
         assert notify.recent_runs(tmp_path / "notify.json") == []
+
+
+class TestNotifyJsonIsNeverLost:
+    def test_an_unreadable_file_is_kept_aside_not_overwritten(self, tmp_path):
+        p = tmp_path / "notify.json"
+        p.write_text('{"alarms": [{"id": "a"', encoding="utf-8")  # a cut-off sync
+        assert notify.load_config(p)["alarms"] == []
+        kept = list(tmp_path.glob("notify.json.unreadable-*"))
+        assert [k.read_text() for k in kept] == ['{"alarms": [{"id": "a"']
+
+    def test_no_data_leaves_every_baseline_alone(self, tmp_path):
+        data = tmp_path / "data"
+        data.mkdir()
+        write_snapshot(data, "2026-06-30", [rec("ATH", "Insider A", d=days_ago(5))])
+        p = tmp_path / "notify.json"
+        notify.add_alarm(p, {"type": "company", "exchange": "TSE", "ticker": "ATH"}, data)
+        seen = notify.load_config(p)["alarms"][0]["seen"]
+        assert seen
+        notify.evaluate_and_notify(p, tmp_path / "not-mounted")
+        assert notify.load_config(p)["alarms"][0]["seen"] == seen
+
+    def test_an_alarm_added_while_alerts_go_out_survives(self, tmp_path, monkeypatch):
+        data = tmp_path / "data"
+        data.mkdir()
+        write_snapshot(data, "2026-06-30", [rec("ATH", "Insider A", d=days_ago(60))])
+        p = tmp_path / "notify.json"
+        cfg = notify.load_config(p)
+        cfg["ntfy"] = {"enabled": True, "server": "https://ntfy.sh", "topic": "t"}
+        notify.save_config(p, cfg)
+        notify.add_alarm(p, {"type": "company", "exchange": "TSE", "ticker": "ATH"}, data)
+        write_snapshot(data, "2026-07-01", [rec("ATH", "Insider B", d=days_ago(2))])
+
+        def send(*a, **k):  # the user adds an alarm while this alert is sent
+            notify.add_alarm(p, {"type": "company", "exchange": "TSE", "ticker": "XYZ"}, data)
+
+        monkeypatch.setattr(notify, "send_ntfy", send)
+        assert notify.evaluate_and_notify(p, data)["sent"] == 1
+        assert {a["ticker"] for a in notify.load_config(p)["alarms"]} == {"ATH", "XYZ"}

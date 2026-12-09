@@ -129,14 +129,6 @@ def _contents(argv: list[str]) -> str:
     )
 
 
-def is_enabled() -> bool:
-    """True if an autostart entry is currently installed."""
-    try:
-        return entry_path().exists()
-    except UnsupportedPlatform:
-        return False
-
-
 def enable() -> tuple[bool, str]:
     """Install the autostart entry. Returns (enabled, message)."""
     try:

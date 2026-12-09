@@ -26,10 +26,11 @@ data services.
   you add. A saved filer is refreshed the same way.
 - **Cross-links + back-stack** — an insider name opens that insider, a company on
   their card opens that company; Back (and Alt+←) walks up to 10 states.
-- **Three data sources** — MarketBeat by default (unattended); **SEDI**, Canada's
-  official record, for TSXV/CSE names MarketBeat misses; **SEC EDGAR**, the US
-  official record (Form 4s), which replaces MarketBeat for US companies once
-  `INSIGHT_SEC_CONTACT` is set. All three run from **↻ Fetch all**. See below.
+- **Two data sources, both official** — **SEDI** for Canadian companies and
+  **SEC EDGAR** (Form 4s) for US ones, once `INSIGHT_SEC_CONTACT` is set. Both
+  run from **↻ Fetch all**. See below. MarketBeat was removed in Dec 2026: it
+  walled every run behind Cloudflare, and getting past that would be evasion.
+  Its saved trades still show (`source: "marketbeat"`, untagged snapshots).
 - **Person-first search** — **⛏ Find companies** on an insider's card (or
   `insight-scrape --insider FAMILY_NAME`) uses SEDI's cross-issuer insider search
   to list every company someone filed against, with **+ Add** on those missing
@@ -44,22 +45,20 @@ data services.
   adds the company *and* files the comments. Shares the refresh job slot. Needs a
   free LLM key (Settings, AI, or `.env.example`); without one the tab says so.
 - **Watchlist** — add by name (TradingView resolver) / remove.
-- **↻ Fetch all** — the only fetch button, one job: MarketBeat at the same
-  time as SEDI for the Canadian companies (different browsers), then EDGAR,
-  then a SEDI person search for every **followed insider** (anyone with a 🔔
+- **↻ Fetch all** — the only fetch button, one job: SEDI for the Canadian
+  companies, then EDGAR, then a SEDI person search for every **followed insider** (anyone with a 🔔
   person alarm). Their trades are stored in every
   company they touch, and the companies off the watchlist become the **"not on
   your list"** box at the top of the Insiders tab, with + Add. Reuses anything
   fetched in the last hour, and a trade both sources report is shown once (SEDI's
-  copy). The ~215-company TSE scan is no longer in the UI (still
-  `insight-scrape --discover`, which the daily timer runs).
+  copy). The daily timer runs `insight-scrape --source edgar`.
 - **Notes** — free-text per company (a bullet list in the UI), shown above that
   company's activity. User-authored; never touched by the scraper.
 - **History accumulation** — each scrape writes a dated snapshot; `store.py` folds
   them deduped into one store, so the window deepens over time. Defaults to the
   **last 2 weeks**; wider ranges are one click away.
-- **Delisting hygiene** — acquired/delisted tickers are detected during scrape,
-  dropped from cache, hidden from views (self-healing).
+- **Delisting hygiene** — tickers in `delisted.json` (found by the old
+  MarketBeat scraper) are hidden from views. Nothing adds to it any more.
 - **Alarms** — per-company / per-person, notifying by email (SMTP) or ntfy push,
   evaluated after each scrape. The **Alarms tab** lists what's watched (split
   Companies / Insiders); delivery setup lives in **Settings ▸ Notifications**.
@@ -80,8 +79,8 @@ data services.
 
 - **Env / deps:** `uv` (dependency-groups; `uv sync --group dev`).
 - **Language:** Python ≥3.12, strict type hints on the pure core.
-- **Scrapers:** Playwright + playwright-stealth. MarketBeat headless; SEDI headful
-  with a persistent profile (it is CAPTCHA-walled).
+- **Scrapers:** Playwright + playwright-stealth for SEDI (headful, persistent
+  profile; it is CAPTCHA-walled). EDGAR is plain HTTP.
 - **UI:** one self-contained `insight/webui/index.html` (vanilla JS) served by
   `http.server`. No build step, no frontend deps.
 - **Storage:** plain JSON in a per-user app folder (`paths.py`). Each scrape writes
@@ -95,10 +94,8 @@ data services.
 ```bash
 uv run insight                 # serve + open browser
 uv run insight --window        # chromeless desktop window
-uv run insight-scrape          # scrape the watchlist (MarketBeat)
-uv run insight-scrape --discover        # + MarketBeat's ~215 TSE universe
+uv run insight-scrape          # SEC Form 4s for US companies (needs INSIGHT_SEC_CONTACT)
 uv run insight-scrape --source sedi     # official SEDI; minimized browser
-uv run insight-scrape --source edgar    # SEC Form 4s for US companies (needs INSIGHT_SEC_CONTACT)
 uv run insight-scrape --insider Sprott  # SEDI person search: which companies?
 uv run python -m insight.interviews URL -o report.txt   # interviews, as a dry run
 uv run insight-scrape --prune-snapshots      # drop folded snapshots, keep newest 2
@@ -120,9 +117,9 @@ reload, Python edits need an app restart.
 - **Tooling lives in `pyproject.toml`** (ruff, pytest, coverage, mypy) — no
   standalone config files. Ruff line length 100; lint set E/F/I/UP/B/C4/SIM/RUF.
   Pre-commit runs ruff, license headers, and gitleaks.
-- **Type checking:** the pure core (`models`, `aggregate`, `issuers`, `scrape`,
-  `paths`) is **mypy --strict clean**. Playwright/HTTP glue (`marketbeat`, `sedi`,
-  `app`) is relaxed via per-module overrides. Keep new pure logic strict.
+- **Type checking:** the pure core (`models`, `aggregate`, `batch`, `issuers`,
+  `scrape`, `paths`) is **mypy --strict clean**. Playwright/HTTP glue (`sedi`,
+  `app`, `notify`) is relaxed via per-module overrides. Keep new pure logic strict.
 - **License:** Apache-2.0. Every `.py`/`.sh` gets the SPDX header from
   `.license-header.txt` (inserted by pre-commit) — don't hand-edit. The `.mjs` UI
   tests carry the same header with `//` comments, applied by hand since the hook
@@ -174,7 +171,7 @@ reload, Python edits need an app restart.
   file only with the SEC. Where SEDI has data, SEDI keeps the company: dual
   filers (Waste Connections) report the same vesting events to both, worded and
   split too differently to match, so fetching both doubled them.
-- **Official records beat MarketBeat.** `aggregate.drop_cross_source_twins`
+- **Official records beat MarketBeat's saved rows.** `aggregate.drop_cross_source_twins`
   drops a MarketBeat row when SEDI or EDGAR has the same trade, and
   `drop_congress_trades` drops MarketBeat's US Congress rows (role "House (…)" /
   "Senate (…)"), which are not insiders. A company's first EDGAR fetch (two
@@ -213,6 +210,13 @@ reload, Python edits need an app restart.
 - **Anything needing a real browser** (keyboard, focus, computed styles, layout)
   goes in `tests/test_e2e_browser.py`. Keep it small — it is ~6× slower than the
   rest of the suite combined.
+- **Only this app may call its API.** `Handler._refused` answers 403 to a
+  request whose `Origin` is another site or whose `Host` is not this machine:
+  any page in the browser can POST to 127.0.0.1, and DNS rebinding can read it.
+- **An unreadable `store.json` or `notify.json` is moved aside, never
+  overwritten** (`*.unreadable-<time>`). Snapshots are pruned once folded, so a
+  rebuild would hold days, not years; an empty `notify.json` loses every alarm.
+  And `evaluate_and_notify` does nothing when there are no records at all.
 - **On-disk writes are concurrent:** the server is a `ThreadingHTTPServer`, so any
   read-modify-write of a JSON file needs a lock plus a unique temp name +
   `os.replace` (see `notes.py`, `store.py`). A fixed temp name lets two writers
@@ -221,10 +225,10 @@ reload, Python edits need an app restart.
 ## Architecture (data flow)
 
 ```
-insight-scrape ──> marketbeat.scrape_many ──> models.InsiderTransaction
-               └─> sedi.SediScraper       ──┘        │
+insight-scrape ──> batch.scrape_many ──> sedi.SediScraper / edgar.EdgarScraper
+                                                     │  models.InsiderTransaction
                                                      │
-                          scrape.write_outputs ──> data/insider_[sedi_]YYYY-MM-DD.json
+                          scrape.write_outputs ──> data/insider_<source>_YYYY-MM-DD.json
                                                      │
                                 store.sync ──> data/store.json (deduped; folds only new)
                                                      │
@@ -241,8 +245,8 @@ insight/
   app.py          local HTTP server + API (/api/data, /api/insiders, /api/watchlist,
                   /api/notes, /api/notifications, /api/settings, /api/autostart, /api/sedi-page,
                   /api/refresh, /api/interviews, /api/ai)
-  scrape.py       insight-scrape CLI (targets, output, --discover, --source, prunes)
-  marketbeat.py   MarketBeat scraper + discovery + cache/delisted helpers
+  scrape.py       insight-scrape CLI (targets, output, --source, --insider, prunes)
+  batch.py        one scraper over many companies: cache, block streaks, progress
   sedi.py         SEDI scraper (headful, persistent profile, saved report pages)
   edgar.py        SEC EDGAR client + Form 4 parser (US companies and people; no browser)
   finds.py        what followed insiders trade; the Insiders tab's "not on your list" box

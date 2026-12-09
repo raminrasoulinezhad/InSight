@@ -151,6 +151,10 @@ class TestSync:
         store.store_path(tmp_path).write_text("garbage", encoding="utf-8")
         records, _ = store.sync(tmp_path, key_fn)
         assert len(records) == 1
+        # Snapshots are pruned once folded, so the damaged file may be the only
+        # copy of the history: it is kept aside, never overwritten.
+        kept = list(tmp_path.glob("store.json.unreadable-*"))
+        assert [k.read_text() for k in kept] == ["garbage"]
 
     def test_store_from_a_future_version_is_ignored(self, tmp_path: Path):
         snap(tmp_path, "2026-06-01", [rec()])

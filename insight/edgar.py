@@ -17,7 +17,7 @@ evaluation behind this module.
 Two ways in, mirroring sedi.py:
 
   * `EdgarScraper.fetch(exchange, ticker, name)`: one company's Forms 4/5, for
-    `marketbeat.scrape_many` (which handles the per-company cache, progress and
+    `batch.scrape_many` (which handles the per-company cache, progress and
     the outcome tally).
   * `EdgarScraper.fetch_insider(name)`: every filing by one person or
     organisation, across every US company, for followed insiders.

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from http.server import ThreadingHTTPServer
@@ -324,6 +325,36 @@ class TestAlarmsAndNotify:
         assert client.get("/api/notify/config")[1]["ntfy"]["topic"] == "t"
 
 
+class TestOtherSitesAreRefused:
+    """Any page in the browser can send a POST to 127.0.0.1."""
+
+    def raw(self, client: Client, method: str, path: str, headers: dict):
+        req = urllib.request.Request(
+            client.base + path, data=b"{}" if method == "POST" else None, method=method,
+            headers=headers,
+        )  # fmt: skip
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_a_post_from_another_site_is_refused(self, client: Client):
+        status = self.raw(
+            client, "POST", "/api/notify/settings", {"Origin": "https://evil.example"}
+        )
+        assert status == 403
+
+    def test_a_rebound_host_name_is_refused(self, client: Client):
+        assert self.raw(client, "GET", "/api/notify/config", {"Host": "evil.example"}) == 403
+
+    def test_the_app_itself_is_served(self, client: Client):
+        host = urllib.parse.urlsplit(client.base).netloc
+        origin = {"Origin": client.base.rstrip("/")}
+        assert self.raw(client, "GET", "/api/notify/config", {}) == 200
+        assert self.raw(client, "POST", "/api/notes", {**origin, "Host": host}) != 403
+
+
 class TestRefresh:
     def test_status_when_idle(self, client: Client):
         status, d = client.get("/api/refresh/status")
@@ -333,7 +364,7 @@ class TestRefresh:
         # The real job launches a browser, so only the handshake is exercised.
         started = threading.Event()
 
-        def fake_refresh(discover, source):
+        def fake_refresh(source):
             started.set()
             with app._refresh_lock:
                 app._refresh.update(running=False, finished=True, ok=True)
@@ -345,7 +376,7 @@ class TestRefresh:
 
     def test_a_second_refresh_while_one_runs_is_a_409(self, client: Client, monkeypatch):
         release = threading.Event()
-        monkeypatch.setattr(app, "_do_refresh", lambda discover, source: release.wait(timeout=5))
+        monkeypatch.setattr(app, "_do_refresh", lambda source: release.wait(timeout=5))
         assert client.post("/api/refresh")[0] == 202
         try:
             status, d = client.post("/api/refresh")
@@ -378,7 +409,7 @@ class TestSediRefreshWiring:
     def spy(self, tmp_path: Path, monkeypatch) -> dict:
         """Run _do_refresh(source="sedi") against stubs, capturing the scraper's
         kwargs. No browser, no network, nothing written outside tmp_path."""
-        from insight import marketbeat, scrape, sedi
+        from insight import batch, scrape, sedi
 
         config = tmp_path / "companies.json"
         config.write_text(
@@ -404,7 +435,7 @@ class TestSediRefreshWiring:
         # scrape_many is what actually calls the factory, so invoke it — a
         # factory that is built but never called would prove nothing.
         monkeypatch.setattr(
-            marketbeat, "scrape_many", lambda targets, **kw: (kw["scraper_factory"](), {})[1]
+            batch, "scrape_many", lambda targets, **kw: (kw["scraper_factory"](), {})[1]
         )
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
         monkeypatch.setattr(app, "_finish_refresh", lambda *a, **k: None)
@@ -462,7 +493,7 @@ class TestInsiderSearchRoute:
 
     def test_it_will_not_run_alongside_a_refresh(self, client: Client, monkeypatch):
         release = threading.Event()
-        monkeypatch.setattr(app, "_do_refresh", lambda discover, source: release.wait(timeout=5))
+        monkeypatch.setattr(app, "_do_refresh", lambda source: release.wait(timeout=5))
         assert client.post("/api/refresh")[0] == 202
         try:
             status, d = client.post("/api/insider-search", {"name": "Sprott"})
@@ -642,11 +673,11 @@ class TestARefreshThatFetchedNothingSaysSo:
 
 
 class TestOneFetchButtonForBothSources:
-    """The UI's single Fetch button: MarketBeat alongside SEDI, in one job."""
+    """The UI's single Fetch button: SEDI, EDGAR and followed insiders, in one job."""
 
     @pytest.fixture
     def run(self, tmp_path: Path, monkeypatch):
-        from insight import marketbeat, scrape, sedi
+        from insight import batch, scrape, sedi
 
         config = tmp_path / "companies.json"
         config.write_text(
@@ -664,32 +695,13 @@ class TestOneFetchButtonForBothSources:
         monkeypatch.setattr(app, "DATA_DIR", tmp_path / "data")
         monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path / "cache")
         monkeypatch.setattr(paths, "app_dir", lambda: tmp_path)
-        monkeypatch.setattr(paths, "delisted_file", lambda: tmp_path / "delisted.json")
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
         monkeypatch.setattr(app, "_fire_alarms", lambda: None)
         monkeypatch.setattr(sedi, "SediScraper", lambda **kw: None)
         calls: list[dict] = []
-        # Set overlap["on"] before run() to hold MarketBeat inside its fetch
-        # until SEDI has entered its own. Sequential code fails the wait.
-        overlap = {"on": False, "both": False}
-        mb_in = threading.Event()
-        release_mb = threading.Event()
-        self.overlap = overlap
 
         def fake_scrape_many(targets, **kw):
-            source = kw.get("source", "marketbeat")
-            if overlap["on"] and source == "marketbeat":
-                mb_in.set()
-                if kw.get("on_progress"):
-                    kw["on_progress"](2, 10, "Gold Co")
-                release_mb.wait(3)
-            if overlap["on"] and source == "sedi":
-                assert mb_in.wait(3), "MarketBeat had not started"
-                overlap["both"] = True
-                if kw.get("on_progress"):
-                    kw["on_progress"](0, 4, "ABC Corp")
-                overlap["rows"] = {p["name"]: dict(p) for p in app._refresh["phases"]}
-                release_mb.set()
+            source = kw["source"]
             calls.append({"source": source, "tickers": [t["ticker"] for t in targets], **kw})
             out = kw["outcome"]
             out.update(fetched=len(targets), failed=0, cached=0, untouched=0, stopped="")
@@ -697,7 +709,7 @@ class TestOneFetchButtonForBothSources:
                 out.update(fetched=0, failed=1, untouched=0, stopped="SEDI's bot check is down")
             return {}
 
-        monkeypatch.setattr(marketbeat, "scrape_many", fake_scrape_many)
+        monkeypatch.setattr(batch, "scrape_many", fake_scrape_many)
         self.sedi_stops = False
 
         def fake_people(outcome, *, max_age_hours):
@@ -729,6 +741,10 @@ class TestOneFetchButtonForBothSources:
             return {}, us
 
         monkeypatch.setattr(app, "_edgar_phase", fake_edgar)
+        # The 13F step would otherwise reach the live SEC site.
+        from insight import stakes
+
+        monkeypatch.setattr(stakes, "refresh", lambda *a, **k: None)
 
         def go(**kw):
             app._do_refresh(source="all", **kw)
@@ -736,46 +752,24 @@ class TestOneFetchButtonForBothSources:
 
         return go
 
-    def test_without_an_sec_contact_marketbeat_keeps_the_us_companies(self, run):
+    def test_without_an_sec_contact_the_us_companies_are_skipped(self, run):
         calls, state = run()
         by = {c["source"]: c for c in calls}
-        assert set(by) == {"marketbeat", "sedi", "people"}
-        assert by["marketbeat"]["tickers"] == ["ABC", "AAPL"]
+        assert set(by) == {"sedi", "people"}
         assert by["sedi"]["tickers"] == ["ABC"], "SEDI is Canada-only"
-        sources = [c["source"] for c in calls]
-        assert sources.index("sedi") < sources.index("people")
         assert "SEC EDGAR failed (skipped: set INSIGHT_SEC_CONTACT in .env)" in state["message"]
         rows = {p["name"]: p for p in state["phases"]}
         assert rows["SEC EDGAR"]["state"] == "skipped"
-        assert rows["MarketBeat"]["state"] == "done"
         assert rows["SEDI"]["state"] == "done"
 
-    def test_with_one_edgar_takes_the_us_companies_from_marketbeat(self, run):
-        # EDGAR is the official record and a superset of MarketBeat's US data,
-        # so fetching both would be the double fetch the button exists to stop.
+    def test_sedi_then_edgar_then_followed_insiders(self, run):
         self.sec_contact = "someone@example.com"
         calls, state = run()
-        by = {c["source"]: c for c in calls}
-        assert set(by) == {"marketbeat", "sedi", "edgar", "people"}
-        assert by["marketbeat"]["tickers"] == ["ABC"], "MarketBeat no longer fetches AAPL"
-        assert by["edgar"]["tickers"] == ["AAPL"]
-        sources = [c["source"] for c in calls]
-        # EDGAR reads which companies SEDI just wrote, so it waits for that.
-        assert sources.index("sedi") < sources.index("edgar") < sources.index("people")
-        assert sources.index("marketbeat") < sources.index("edgar")
+        assert [c["source"] for c in calls] == ["sedi", "edgar", "people"]
+        assert {c["source"]: c for c in calls}["edgar"]["tickers"] == ["AAPL"]
         assert "SEC EDGAR: 1 fetched" in state["message"] and state["warn"] is False
-        assert [p["state"] for p in state["phases"]] == ["done", "done", "done", "done"]
-
-    def test_marketbeat_is_in_its_fetch_while_sedi_is_in_its(self, run):
-        self.overlap["on"] = True
-        calls, _state = run()
-        assert self.overlap["both"] is True
-        assert {c["source"] for c in calls} >= {"marketbeat", "sedi"}
-        rows = self.overlap["rows"]
-        assert rows["MarketBeat"]["state"] == "running" and rows["MarketBeat"]["label"] == "Gold Co"
-        assert rows["SEDI"]["label"] == "ABC Corp" and rows["SEDI"]["total"] == 4
-        assert rows["SEC EDGAR"]["state"] == "waiting"
-        assert rows["Followed insiders"]["state"] == "waiting"
+        assert [p["name"] for p in state["phases"]] == ["SEDI", "SEC EDGAR", "Followed insiders"]
+        assert [p["state"] for p in state["phases"]] == ["done", "done", "done"]
 
     def test_recent_fetches_are_reused_not_repeated(self, run):
         calls, _state = run()
@@ -788,25 +782,27 @@ class TestOneFetchButtonForBothSources:
         _calls, state = run()
         assert state["ok"] is True and state["warn"] is False
         assert state["message"] == (
-            "Done. MarketBeat: 1 fetched; SEDI: 1 fetched; SEC EDGAR: 1 fetched; "
+            "Done. SEDI: 1 fetched; SEC EDGAR: 1 fetched; "
             "Followed insiders: 2 fetched, 1 already up to date. 4 companies to consider."
         )
 
-    def test_a_sedi_stop_keeps_the_marketbeat_part_and_says_so(self, run):
+    def test_a_sedi_stop_keeps_the_rest_and_says_so(self, run):
         self.sec_contact = "someone@example.com"
         self.sedi_stops = True
         _calls, state = run()
-        assert state["ok"] is True, "MarketBeat's data is real; the page should reload"
+        assert state["ok"] is True, "EDGAR's data is real; the page should reload"
         assert state["warn"] is True, "and the SEDI failure must stay on screen"
         assert "SEDI stopped after 1 of 1: SEDI's bot check is down" in state["message"]
         rows = {p["name"]: p for p in state["phases"]}
         assert rows["SEDI"]["state"] == "failed"
         assert "bot check" in rows["SEDI"]["detail"]
-        assert rows["MarketBeat"]["state"] == "done"
 
     def test_the_endpoint_accepts_the_combined_source(self, client: Client, monkeypatch):
         got = {}
-        monkeypatch.setattr(app, "_do_refresh", lambda d, s: got.update(source=s))
+        # The stub must end the job, or every later test inherits a running one.
+        monkeypatch.setattr(
+            app, "_do_refresh", lambda s: (got.update(source=s), app._refresh.update(running=False))
+        )
         status, _ = client.post("/api/refresh?source=all")
         assert status == 202
         for _ in range(50):
@@ -814,65 +810,6 @@ class TestOneFetchButtonForBothSources:
                 break
             threading.Event().wait(0.02)
         assert got == {"source": "all"}
-
-
-class TestMarketBeatBesideSediKeepsTheSediBar:
-    """The bar follows SEDI. MarketBeat is a suffix, and a bot check hides it."""
-
-    def setup_method(self) -> None:
-        app._reset_marketbeat_background()
-        app._refresh.update(phase="", message="", attention=False, done=0, total=0, label="")
-
-    def teardown_method(self) -> None:
-        app._reset_marketbeat_background()
-        app._refresh.update(phase="", message="", attention=False, done=0, total=0, label="")
-
-    def test_the_bar_stays_on_sedi_and_the_line_names_marketbeat(self):
-        app._set_phase("SEDI: ", "Opening SEDI…")
-        app._marketbeat_progress(2, 10, "Somewhere")
-        assert app._refresh["phase"] == "SEDI: "
-        assert app._refresh["total"] == 0
-        assert app._refresh["message"] == "Opening SEDI… · MarketBeat 3 of 10"
-        app._progress(0, 5, "ABC Corp")
-        assert app._refresh["done"] == 0 and app._refresh["total"] == 5
-        assert app._refresh["message"] == ("SEDI: Fetching 1 of 5 — ABC Corp · MarketBeat 3 of 10")
-
-    def test_a_bot_check_notice_is_not_covered(self):
-        app._set_phase("SEDI: ", "Opening SEDI…")
-        app._marketbeat_progress(1, 10, "X")
-        app._sedi_notice("SEDI needs you: solve the check")
-        app._marketbeat_progress(4, 10, "Y")
-        assert app._refresh["attention"] is True
-        assert app._refresh["message"] == "SEDI needs you: solve the check"
-        assert app._refresh["done"] == 0
-
-    def test_after_sedi_the_bar_follows_whatever_marketbeat_has_left(self):
-        app._set_phase("SEDI: ", "Opening SEDI…")
-        app._marketbeat_progress(3, 10, "Left")
-        app._adopt_marketbeat_bar()
-        assert app._refresh["phase"] == "MarketBeat: "
-        assert app._refresh["done"] == 3 and app._refresh["total"] == 10
-        assert app._refresh["message"] == "MarketBeat: Fetching 4 of 10 — Left"
-        app._marketbeat_progress(4, 10, "Next")
-        assert app._refresh["message"] == "MarketBeat: Fetching 5 of 10 — Next"
-
-    def test_a_notice_stays_on_the_sedi_row_while_marketbeat_moves(self):
-        app._begin_fetch_phases()
-        app._set_phase("SEDI: ", "Opening SEDI…")
-        app._sedi_notice("SEDI needs you: solve the check")
-        app._marketbeat_progress(2, 8, "Silver")
-        rows = {p["name"]: p for p in app._refresh["phases"]}
-        assert rows["SEDI"]["detail"].startswith("SEDI needs you")
-        assert rows["MarketBeat"]["label"] == "Silver"
-        assert rows["MarketBeat"]["done"] == 2
-        assert rows["SEC EDGAR"]["state"] == "waiting"
-
-    def test_finishing_drops_the_suffix(self):
-        app._set_phase("SEDI: ", "Opening SEDI…")
-        app._progress(1, 5, "ABC")
-        app._marketbeat_progress(0, 4, "Q")
-        app._marketbeat_finished()
-        assert app._refresh["message"] == "SEDI: Fetching 2 of 5 — ABC"
 
 
 class TestABotCheckWaitingOnTheUserIsSaid:

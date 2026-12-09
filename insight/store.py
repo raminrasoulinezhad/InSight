@@ -40,6 +40,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable
 from glob import glob
 from pathlib import Path
@@ -74,9 +75,9 @@ def snapshot_date(name: str) -> str:
 def snapshot_paths(data_dir: Path) -> list[Path]:
     """Every dated snapshot, oldest first — ordered by the date *inside* the name.
 
-    Snapshots carry a source tag (`insider_YYYY-MM-DD.json` for MarketBeat,
-    `insider_sedi_YYYY-MM-DD.json` for SEDI), so a plain filename sort puts every
-    SEDI file after every MarketBeat one regardless of when each was taken. That
+    Snapshots carry a source tag (`insider_sedi_YYYY-MM-DD.json`; untagged ones
+    are MarketBeat's, from before it was removed), so a plain filename sort puts
+    every tagged file after every untagged one regardless of when each was taken. That
     would both fold snapshots out of chronological order and make "keep the
     newest N" keep the wrong N.
     """
@@ -157,6 +158,10 @@ def sync(data_dir: Path, key_fn: KeyFn) -> tuple[list[Rec], dict[str, FileSig]]:
 def _sync_locked(data_dir: Path, key_fn: KeyFn) -> tuple[list[Rec], dict[str, FileSig]]:
     path = store_path(data_dir)
     records, manifest = _read_store(path)
+    if not manifest and path.exists():
+        # Unreadable or another version. Snapshots are pruned once folded, so a
+        # rebuild holds only the last few days: keep this file, never overwrite it.
+        path.replace(path.with_name(f"{path.name}.unreadable-{time.strftime('%Y%m%dT%H%M%S')}"))
 
     pending: list[tuple[Path, FileSig]] = []
     for snap in snapshot_paths(data_dir):

@@ -90,9 +90,7 @@ _refresh = {
 }
 
 
-_FETCH_PHASE_NAMES = ("MarketBeat", "SEDI", "SEC EDGAR", "Followed insiders")
 _PHASE_BY_PREFIX = {
-    "MarketBeat: ": "MarketBeat",
     "SEDI: ": "SEDI",
     "SEC EDGAR: ": "SEC EDGAR",
     "Followed insiders: ": "Followed insiders",
@@ -108,17 +106,9 @@ def _phase_row(name: str) -> dict[str, Any] | None:
 
 
 def _begin_fetch_phases() -> None:
-    """Four rows, two of them already at work: MarketBeat and SEDI start together."""
+    """Three rows, SEDI already at work."""
     with _refresh_lock:
         _refresh["phases"] = [
-            {
-                "name": "MarketBeat",
-                "state": "running",
-                "done": 0,
-                "total": 0,
-                "label": "",
-                "detail": "starting",
-            },
             {
                 "name": "SEDI",
                 "state": "running",
@@ -411,34 +401,9 @@ def _watchlist_targets() -> list[dict[str, Any]]:
     ]
 
 
-# MarketBeat runs beside the SEDI company pass (its own headless browser, not
-# the SEDI profile). The bar stays on SEDI, which is the phase that can ask
-# for a person; MarketBeat's place in line is a short suffix on that message.
-# `base_message` is the foreground line without that suffix, so a later
-# MarketBeat tick can refresh the suffix alone.
-# Mixed bool/int/str values. Left unannotated, mypy types this as
-# dict[str, object] and then rejects int() on the counts.
-_mb_bg: dict[str, Any] = {"running": False, "done": 0, "total": 0, "label": ""}
-_status_base = ""
-
-
-def _marketbeat_clause() -> str:
-    """Caller holds `_refresh_lock`. Empty when MarketBeat owns the bar itself."""
-    if not _mb_bg.get("running") or not _mb_bg.get("total"):
-        return ""
-    if str(_refresh.get("phase") or "").startswith("MarketBeat"):
-        return ""
-    done = min(int(_mb_bg["done"]) + 1, int(_mb_bg["total"]))
-    return f" · MarketBeat {done} of {_mb_bg['total']}"
-
-
-def _show_message(base: str) -> None:
-    """Caller holds `_refresh_lock`. A bot-check notice is never given a suffix:
-    that line is the one the user has to see."""
-    global _status_base
-    _status_base = base
-    extra = "" if _refresh.get("attention") else _marketbeat_clause()
-    _refresh["message"] = base + extra
+def _show_message(message: str) -> None:
+    """Caller holds `_refresh_lock`."""
+    _refresh["message"] = message
 
 
 def _set_phase(phase: str, message: str) -> None:
@@ -451,97 +416,6 @@ def _set_phase(phase: str, message: str) -> None:
             row.update(state="running", detail=message)
 
 
-def _reset_marketbeat_background() -> None:
-    global _status_base
-    with _refresh_lock:
-        _mb_bg.update(running=False, done=0, total=0, label="")
-        _status_base = ""
-
-
-def _marketbeat_progress(done: int, total: int, label: str) -> None:
-    """MarketBeat's progress while SEDI (or a later phase) owns the bar.
-
-    Counts stay on the foreground phase. Once that phase has finished and
-    MarketBeat is the only work left, this takes the bar over.
-    """
-    with _refresh_lock:
-        _mb_bg.update(running=True, done=done, total=total, label=label)
-        _mark_phase_running("MarketBeat", done, total, label)
-        if _refresh.get("attention"):
-            return
-        phase = str(_refresh.get("phase") or "")
-        # Any other named phase (SEDI, EDGAR, followed insiders) keeps the bar.
-        # An empty phase, or one already handed to MarketBeat, shows its count.
-        if phase and not phase.startswith("MarketBeat"):
-            _show_message(_status_base)
-            return
-        _refresh.update(phase="MarketBeat: ", done=done, total=total, label=label, attention=False)
-        where = f" — {label}" if label else ""
-        if total:
-            _show_message(f"MarketBeat: Fetching {min(done + 1, total)} of {total}{where}")
-
-
-def _marketbeat_finished() -> None:
-    with _refresh_lock:
-        _mb_bg["running"] = False
-        if _refresh.get("attention") or not _status_base:
-            return
-        _show_message(_status_base)
-
-
-def _adopt_marketbeat_bar() -> None:
-    """SEDI is done and MarketBeat is still fetching: point the bar at it."""
-    with _refresh_lock:
-        if not _mb_bg.get("running"):
-            return
-        done, total = int(_mb_bg["done"]), int(_mb_bg["total"])
-        label = str(_mb_bg["label"])
-        _refresh.update(phase="MarketBeat: ", done=done, total=total, label=label, attention=False)
-        where = f" — {label}" if label else ""
-        if total:
-            _show_message(f"MarketBeat: Fetching {min(done + 1, total)} of {total}{where}")
-
-
-def _marketbeat_phase(
-    targets: list[dict[str, Any]],
-    discover: bool,
-    outcome: dict[str, Any],
-    *,
-    force: bool,
-    max_age_hours: float,
-    on_progress: Any = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Fetch from MarketBeat (headless, unattended). Returns (results, targets)."""
-    from .marketbeat import discover_tickers, scrape_many
-    from .scrape import write_outputs
-
-    targets = list(targets)
-    if discover:
-        if on_progress is None:
-            # Only when MarketBeat is the job on screen. Alongside SEDI this
-            # would replace the line that says a check needs solving.
-            with _refresh_lock:
-                _show_message("Discovering ticker universe…")
-        seen = {f"{t.get('exchange', '').upper()}:{t.get('ticker', '').upper()}" for t in targets}
-        for d in discover_tickers(["TSE"]):
-            key = f"{d['exchange']}:{d['ticker']}"
-            if key not in seen:
-                targets.append(d)
-                seen.add(key)
-    results = scrape_many(
-        targets,
-        headless=True,
-        cache_dir=paths.cache_dir(),
-        max_age_hours=max_age_hours,
-        force=force,
-        delisted_path=paths.delisted_file(),
-        on_progress=on_progress or _progress,
-        outcome=outcome,
-    )
-    write_outputs(results, DATA_DIR, date.today().isoformat())
-    return results, targets
-
-
 def _sedi_phase(
     targets: list[dict[str, Any]],
     outcome: dict[str, Any],
@@ -551,7 +425,7 @@ def _sedi_phase(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Fetch the Canadian companies from SEDI (a minimized, visible browser that
     pops up for a CAPTCHA). Returns (results, targets)."""
-    from .marketbeat import scrape_many
+    from .batch import scrape_many
     from .scrape import write_outputs
     from .sedi import SEDI_PAUSE_S, SediScraper, is_canadian
 
@@ -636,8 +510,8 @@ def _search_insider(
     from . import edgar as sec
     from . import finds, notify
     from .aggregate import _person_key, _txn_key, load_all_records
+    from .batch import BotBlocked, BrowserGone
     from .issuers import load_watchlist
-    from .marketbeat import BotBlocked, BrowserGone
     from .sedi import align_to_watchlist, resolve_tickers
 
     if watchlist is None:
@@ -736,8 +610,8 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
     """
     from . import finds, notify
     from .aggregate import _person_key, load_all_records
+    from .batch import BotBlocked, BrowserGone
     from .issuers import load_watchlist
-    from .marketbeat import BotBlocked, BrowserGone
     from .scrape import write_outputs
     from .sedi import SediScraper
 
@@ -819,13 +693,13 @@ def _edgar_phase(
     """Fetch the US companies from SEC EDGAR. Returns (results, targets).
 
     A company's first EDGAR fetch brings in two years of filings, most of which
-    the app never had (MarketBeat carries a fraction), so those are folded into
+    the app never had, so those are folded into
     the alarms' baselines rather than announced as new.
     """
     from . import notify
     from .aggregate import load_all_records
+    from .batch import scrape_many
     from .edgar import EdgarClient, EdgarScraper, contact, never_fetched, sec_registrants
-    from .marketbeat import scrape_many
     from .scrape import write_outputs
 
     cache = paths.cache_dir() / "edgar"
@@ -853,76 +727,41 @@ def _edgar_phase(
     return results, us
 
 
-def _do_refresh(discover: bool = False, source: str = "marketbeat"):
+def _do_refresh(source: str = "all"):
     """Re-scrape and write a new dated snapshot.
 
     Runs in a background thread so the HTTP request returns immediately; the
     UI polls /api/refresh/status. Imports are local so a missing scraper dep
     (e.g. Playwright not installed) surfaces as a job error, not an app crash.
 
-    `source="all"` is what the UI's one Fetch button runs: MarketBeat for the
-    watchlist (plus the ~215-company TSE universe when `discover` is set) at
-    the same time as SEDI for the Canadian companies. They use different
-    browsers, so the overlap is safe; the SEDI profile is still only ever
-    opened once. EDGAR waits until SEDI has written, because it skips any
-    company SEDI already covers. Both company sources, because neither is
-    complete on its own: SEDI's report for a large issuer can miss officers
-    MarketBeat lists, and MarketBeat misses most small TSX-V names. Trades
-    both report are shown once (`aggregate.drop_cross_source_twins`). Anything
-    fetched successfully within `_FRESH_HOURS` is reused rather than fetched
-    again. Each phase writes its own snapshot, so a SEDI failure keeps
-    whatever MarketBeat already saved.
+    `source="all"` is what the UI's one Fetch button runs: SEDI for the
+    Canadian companies, then EDGAR (which skips any company SEDI already
+    covers, so it waits for SEDI's snapshot), then the followed insiders.
+    Anything fetched successfully within `_FRESH_HOURS` is reused rather than
+    fetched again. Each phase writes its own snapshot, so a failure keeps what
+    the earlier phases saved.
 
-    `source="marketbeat"` / `"sedi"` run one source alone, always fresh.
+    `source="sedi"` runs SEDI alone, always fresh.
     """
     try:
         targets = _watchlist_targets()
         run_date = date.today().isoformat()
 
         if source == "all":
-            from .edgar import contact, is_us
+            from .edgar import contact
 
-            mb_out: dict[str, Any] = {}
             sedi_out: dict[str, Any] = {}
             edgar_out: dict[str, Any] = {}
             people_out: dict[str, Any] = {}
-            mb_targets: list[dict[str, Any]] = []
             sedi_targets: list[dict[str, Any]] = []
             edgar_targets: list[dict[str, Any]] = []
             people: list[str] = []
-            mb_age = 12.0 if discover else _FRESH_HOURS  # the universe is ~215 deep
-            # EDGAR is the official record for US companies and a superset of
-            # MarketBeat's (which also mixes in Congress members' trades), so
-            # MarketBeat only covers them when there is no SEC contact to use.
             sec_ready = bool(contact())
-            mb_list = [t for t in targets if not (sec_ready and is_us(t))]
-            fetched_mb: dict[str, list[dict[str, Any]]] = {}
-
-            def _run_marketbeat() -> None:
-                try:
-                    _results, fetched_mb["targets"] = _marketbeat_phase(
-                        mb_list,
-                        discover,
-                        mb_out,
-                        force=False,
-                        max_age_hours=mb_age,
-                        on_progress=_marketbeat_progress,
-                    )
-                except Exception as e:  # SEDI's result still stands
-                    mb_out["error"] = f"{type(e).__name__}: {e}"
-                    traceback.print_exc()
-                finally:
-                    _finish_phase("MarketBeat", mb_out, len(fetched_mb.get("targets") or []))
-                    _marketbeat_finished()
-
-            _reset_marketbeat_background()
             _begin_fetch_phases()
             _set_phase(
                 "SEDI: ",
                 "Opening SEDI… a browser runs minimized; it pops up if a CAPTCHA needs solving.",
             )
-            mb_thread = threading.Thread(target=_run_marketbeat, name="marketbeat", daemon=True)
-            mb_thread.start()
             try:
                 _results, sedi_targets = _sedi_phase(
                     targets, sedi_out, force=False, max_age_hours=_FRESH_HOURS
@@ -932,10 +771,7 @@ def _do_refresh(discover: bool = False, source: str = "marketbeat"):
                 traceback.print_exc()
             _finish_phase("SEDI", sedi_out, len(sedi_targets))
             # EDGAR reads which companies SEDI covers, so it waits until that
-            # snapshot is written. MarketBeat does not, and may still be going.
-            _adopt_marketbeat_bar()
-            mb_thread.join()
-            mb_targets = list(fetched_mb.get("targets") or [])
+            # snapshot is written.
             _set_phase("SEC EDGAR: ", "Fetching US companies from SEC EDGAR…")
             if not sec_ready:
                 edgar_out["error"] = "skipped: set INSIGHT_SEC_CONTACT in .env"
@@ -976,7 +812,6 @@ def _do_refresh(discover: bool = False, source: str = "marketbeat"):
                 traceback.print_exc()
             ok, warn, message = _fetch_all_summary(
                 [
-                    ("MarketBeat", mb_out, len(mb_targets)),
                     ("SEDI", sedi_out, len(sedi_targets)),
                     ("SEC EDGAR", edgar_out, len(edgar_targets)),
                     ("Followed insiders", people_out, len(people)),
@@ -999,24 +834,12 @@ def _do_refresh(discover: bool = False, source: str = "marketbeat"):
             return
 
         outcome: dict[str, Any] = {}
-        if source == "sedi":
-            _set_phase(
-                "",
-                "Opening a browser for SEDI — solve the CAPTCHA in that window if it appears…",
-            )
-            results, canadian = _sedi_phase(targets, outcome, force=True, max_age_hours=0)
-            _finish_refresh(results, canadian, run_date, outcome)
-            return
-
-        with _refresh_lock:
-            _refresh["message"] = f"Scraping {len(targets)} companies…"
-        # A watchlist-only refresh is an explicit "get fresh data" action, so it
-        # bypasses the cache (force=True). A discover run scrapes ~215 companies,
-        # so it relies on the cache (force=False) to stay tractable on repeats.
-        results, scraped = _marketbeat_phase(
-            targets, discover, outcome, force=not discover, max_age_hours=12.0
+        _set_phase(
+            "",
+            "Opening a browser for SEDI — solve the CAPTCHA in that window if it appears…",
         )
-        _finish_refresh(results, scraped, run_date, outcome)
+        results, canadian = _sedi_phase(targets, outcome, force=True, max_age_hours=0)
+        _finish_refresh(results, canadian, run_date, outcome)
     except Exception as e:
         with _refresh_lock:
             _refresh.update(
@@ -1180,9 +1003,30 @@ def _apply_bullets(video_id: str, company: str) -> tuple[bool, str]:
     return False, "interview or company not found"
 
 
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # quieter console
         pass
+
+    def _refused(self) -> bool:
+        """Answer 403 to a request another website made through the browser.
+
+        Any page can POST to 127.0.0.1, so without this a site could point the
+        alerts at its own ntfy topic or move the records folder. The Host check
+        stops DNS rebinding (a site's name pointed at this machine) reading data.
+        """
+        host_header = self.headers.get("Host") or ""
+        host = urllib.parse.urlsplit("//" + host_header).hostname or ""
+        origin = self.headers.get("Origin")
+        bound = str(self.server.server_address[0])  # type: ignore[index]
+        foreign = (host not in _LOCAL_HOSTS and host != bound) or (
+            origin is not None and urllib.parse.urlsplit(origin).netloc != host_header
+        )
+        if foreign:
+            self._send(403, b"forbidden", "text/plain; charset=utf-8")
+        return foreign
 
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
@@ -1196,6 +1040,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
     def do_GET(self):
+        if self._refused():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         if path in ("/", "/index.html"):
@@ -1294,6 +1140,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
+        if self._refused():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/watchlist":
             length = int(self.headers.get("Content-Length", 0) or 0)
@@ -1305,9 +1153,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"added": False, "msg": f"bad request: {e}"})
         elif parsed.path == "/api/refresh":
             qs = urllib.parse.parse_qs(parsed.query)
-            discover = qs.get("discover", ["0"])[0].lower() in ("1", "true", "yes")
-            asked = qs.get("source", [""])[0].lower()
-            source = asked if asked in ("sedi", "all") else "marketbeat"
+            source = "sedi" if qs.get("source", [""])[0].lower() == "sedi" else "all"
             with _refresh_lock:
                 if _refresh["running"]:
                     self._send_json(409, {"started": False, **_refresh})
@@ -1328,7 +1174,7 @@ class Handler(BaseHTTPRequestHandler):
                     label="",
                     phases=[],
                 )
-            threading.Thread(target=_do_refresh, args=(discover, source), daemon=True).start()
+            threading.Thread(target=_do_refresh, args=(source,), daemon=True).start()
             self._send_json(202, {"started": True})
         elif parsed.path == "/api/insider-search":
             try:
@@ -1550,6 +1396,8 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_DELETE(self):
+        if self._refused():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/interviews":
             vid = urllib.parse.parse_qs(parsed.query).get("video", [""])[0]

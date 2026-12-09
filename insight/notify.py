@@ -42,8 +42,11 @@ back later for debugging / issue reports.
 from __future__ import annotations
 
 import json
+import os
 import smtplib
 import ssl
+import tempfile
+import threading
 import urllib.parse
 import urllib.request
 import uuid
@@ -84,12 +87,23 @@ _MASK = "••••••••"  # returned to the UI instead of the real SMT
 # ---- storage ------------------------------------------------------------------
 
 
+# Every read-modify-write of notify.json holds this. Reentrant, because a held
+# writer may call another helper that takes it too.
+_CFG_LOCK = threading.RLock()
+
+
 def load_config(path: Path) -> dict[str, Any]:
+    """The alarms and channels. A file that does not parse (a sync conflict) is
+    moved aside, not read as empty: the next save would otherwise write "no
+    alarms" over it, and with them the email settings."""
     stored: dict[str, Any] = {}
     if path.exists():
         try:
             stored = json.loads(path.read_text())
-        except (ValueError, OSError):
+        except ValueError:
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+            path.replace(path.with_name(f"{path.name}.unreadable-{stamp}"))
+        except OSError:
             stored = {}
     # Build fresh containers (never alias _DEFAULT's dict/list) and shallow-merge
     # the settings sections so newly-added default keys appear for old files.
@@ -101,7 +115,17 @@ def load_config(path: Path) -> dict[str, Any]:
 
 
 def save_config(path: Path, cfg: dict[str, Any]) -> None:
-    path.write_text(json.dumps(cfg, indent=2))
+    """Atomically replace notify.json (unique temp in the same folder, then rename),
+    so a reader never sees half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 # ---- notification log ---------------------------------------------------------
@@ -267,20 +291,21 @@ def add_alarm(path: Path, spec: dict[str, Any], data_dir: Path) -> tuple[bool, s
     else:
         return False, "alarm type must be 'company' or 'person'"
 
-    cfg = load_config(path)
-    if any(alarm_key(a) == alarm_key(alarm) for a in cfg["alarms"]):
-        return False, f"Alarm for {alarm['label']} already exists"
+    with _CFG_LOCK:
+        cfg = load_config(path)
+        if any(alarm_key(a) == alarm_key(alarm) for a in cfg["alarms"]):
+            return False, f"Alarm for {alarm['label']} already exists"
 
-    # Baseline against the alerting horizon only: trades older than that can
-    # never fire anyway (see ALERT_HORIZON_DAYS), so recording them would just
-    # bloat the alarm from birth.
-    records = _recent(load_all_records(data_dir))
-    alarm["id"] = uuid.uuid4().hex[:12]
-    alarm["created"] = datetime.now(UTC).isoformat(timespec="seconds")
-    alarm["seen"] = sorted(_matching_keys(alarm, records))  # baseline: existing trades
-    cfg["alarms"].append(alarm)
-    save_config(path, cfg)
-    return True, f"Alarm set for {alarm['label']}"
+        # Baseline against the alerting horizon only: trades older than that can
+        # never fire anyway (see ALERT_HORIZON_DAYS), so recording them would just
+        # bloat the alarm from birth.
+        records = _recent(load_all_records(data_dir))
+        alarm["id"] = uuid.uuid4().hex[:12]
+        alarm["created"] = datetime.now(UTC).isoformat(timespec="seconds")
+        alarm["seen"] = sorted(_matching_keys(alarm, records))  # baseline: existing trades
+        cfg["alarms"].append(alarm)
+        save_config(path, cfg)
+        return True, f"Alarm set for {alarm['label']}"
 
 
 def absorb_into_baselines(path: Path, records: list[dict[str, Any]]) -> int:
@@ -294,18 +319,19 @@ def absorb_into_baselines(path: Path, records: list[dict[str, Any]]) -> int:
     """
     if not path.exists() or not records:
         return 0
-    cfg = load_config(path)
-    recent = _recent(records)
-    touched = 0
-    for alarm in cfg["alarms"]:
-        keys = _matching_keys(alarm, recent)
-        seen = set(alarm.get("seen", []))
-        if keys - seen:
-            alarm["seen"] = sorted(seen | keys)
-            touched += 1
-    if touched:
-        save_config(path, cfg)
-    return touched
+    with _CFG_LOCK:
+        cfg = load_config(path)
+        recent = _recent(records)
+        touched = 0
+        for alarm in cfg["alarms"]:
+            keys = _matching_keys(alarm, recent)
+            seen = set(alarm.get("seen", []))
+            if keys - seen:
+                alarm["seen"] = sorted(seen | keys)
+                touched += 1
+        if touched:
+            save_config(path, cfg)
+        return touched
 
 
 def notify_holder(path: Path, name: str, lines: list[str]) -> bool:
@@ -362,13 +388,14 @@ def followed_insiders(path: Path) -> list[str]:
 
 
 def remove_alarm(path: Path, alarm_id: str) -> tuple[bool, str]:
-    cfg = load_config(path)
-    before = len(cfg["alarms"])
-    cfg["alarms"] = [a for a in cfg["alarms"] if a.get("id") != alarm_id]
-    if len(cfg["alarms"]) == before:
-        return False, "alarm not found"
-    save_config(path, cfg)
-    return True, "Alarm removed"
+    with _CFG_LOCK:
+        cfg = load_config(path)
+        before = len(cfg["alarms"])
+        cfg["alarms"] = [a for a in cfg["alarms"] if a.get("id") != alarm_id]
+        if len(cfg["alarms"]) == before:
+            return False, "alarm not found"
+        save_config(path, cfg)
+        return True, "Alarm removed"
 
 
 # ---- message building ---------------------------------------------------------
@@ -705,6 +732,10 @@ def evaluate_and_notify(path: Path, data_dir: Path) -> dict[str, Any]:
         return {"sent": 0, "checked": 0}
 
     every = load_all_records(data_dir)
+    if not every:
+        # No data at all (folder not mounted, store unreadable). Trimming `seen`
+        # against nothing would re-send 90 days of alerts on the next good run.
+        return {"sent": 0, "checked": len(alarms)}
     usual = usual_prices(every)
     records = _recent(every)
     by_key = {_key(r): r for r in records}
@@ -776,7 +807,15 @@ def evaluate_and_notify(path: Path, data_dir: Path) -> dict[str, Any]:
             sent += 1
 
     if changed:
-        save_config(path, cfg)
+        # Sending took a while; an alarm added or removed meanwhile must survive,
+        # so only `seen` is carried onto the file as it is now.
+        seen_by_id = {a.get("id"): a.get("seen", []) for a in alarms}
+        with _CFG_LOCK:
+            fresh = load_config(path)
+            for a in fresh["alarms"]:
+                if a.get("id") in seen_by_id:
+                    a["seen"] = seen_by_id[a.get("id")]
+            save_config(path, fresh)
     return {"sent": sent, "checked": len(alarms), "errors": errors}
 
 
@@ -814,13 +853,14 @@ def public_config(path: Path) -> dict[str, Any]:
 def save_settings(path: Path, incoming: dict[str, Any]) -> None:
     """Persist email/ntfy settings; keep the stored password if the UI sent the
     mask (so editing other fields doesn't wipe the secret)."""
-    cfg = load_config(path)
-    email = {**cfg["email"], **(incoming.get("email") or {})}
-    if email.get("password") == _MASK:
-        email["password"] = cfg["email"].get("password", "")
-    cfg["email"] = email
-    cfg["ntfy"] = {**cfg["ntfy"], **(incoming.get("ntfy") or {})}
-    save_config(path, cfg)
+    with _CFG_LOCK:
+        cfg = load_config(path)
+        email = {**cfg["email"], **(incoming.get("email") or {})}
+        if email.get("password") == _MASK:
+            email["password"] = cfg["email"].get("password", "")
+        cfg["email"] = email
+        cfg["ntfy"] = {**cfg["ntfy"], **(incoming.get("ntfy") or {})}
+        save_config(path, cfg)
 
 
 def send_test(path: Path) -> tuple[bool, str]:

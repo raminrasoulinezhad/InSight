@@ -6,9 +6,8 @@
 
 """SEDI (sedi.ca) insider-transactions scraper — Canada's authoritative source.
 
-Why this exists: MarketBeat (the default source) does not cover small
-TSX-Venture issuers, so names like West Red Lake Gold (TSXV:WRLG) show up empty.
-SEDI carries *every* Canadian insider filing, including micro-caps.
+SEDI carries *every* Canadian insider filing, including TSX-V and CSE
+micro-caps, so it is the source for every Canadian company.
 
 The catch: SEDI's query controller (SVTItdController) sits behind a ShieldSquare
 / PerfDrive bot wall that serves an hCaptcha to automated / datacenter-IP
@@ -16,7 +15,7 @@ traffic. So this scraper runs **headful** with a **persistent browser profile**
 (see paths.sedi_profile_dir): you solve the challenge once in the visible window,
 the session cookie persists, and subsequent runs reuse it. If the wall is up and
 nobody can solve it (headless), the fetch raises BotBlocked and the batch falls
-back to cache — exactly like the MarketBeat path.
+back to cache.
 
 Two ways in, sharing one form and one parser:
   * `fetch(exchange, ticker)` — search by issuer name (SELECT_TYPE=8). One
@@ -28,7 +27,7 @@ Two ways in, sharing one form and one parser:
     Records come back without tickers (SEDI reports legal names), so run
     `resolve_tickers` over them.
 
-Design split (mirrors marketbeat.py):
+Design split:
   * Pure, unit-tested parsing — `_parse_report_rows`, `_report_row_to_record`,
     `_transaction_type`, `_parse_sedi_date` — turns the ITD results grid into
     `InsiderTransaction`s. Rows are anchored by their transaction id and grouped
@@ -58,7 +57,7 @@ from playwright.sync_api import sync_playwright
 from playwright_stealth import Stealth
 
 from . import profiles
-from .marketbeat import BotBlocked, BrowserGone
+from .batch import BotBlocked, BrowserGone
 from .models import InsiderTransaction, parse_int, parse_money, price_is_share_count
 from .paths import sedi_page_filename
 
@@ -681,7 +680,6 @@ def _same_issuer(a: str, b: str) -> bool:
 
 # ---- browser glue (best-effort selectors; confirm live with capture_dir) ------
 
-_ACCESS_URL = "https://www.sedi.ca/sedi/SVTReportsAccessController?locale=en_CA"
 _ITD_URL = "https://www.sedi.ca/sedi/SVTItdController?locale=en_CA"
 
 # SELECT_TYPE values, read off the live ITD form. "5 = Insider family name" is
@@ -706,8 +704,7 @@ _CURRENCY_READ_SINCE = date(2026, 12, 4)
 # soon as that control (or the bot check) is on screen; this only bounds a page
 # that never arrives. There is no fixed pause after it, and none between
 # companies: the company search and the insider search share these waits.
-# MarketBeat keeps its own gap. That site blocks when it is pushed; SEDI's
-# check is handled when it appears, not by idling on every page.
+# SEDI's check is handled when it appears, not by idling on every page.
 _READY_TIMEOUT_MS = 15000
 _POLL_MS = 50
 SEDI_PAUSE_S = 0.0

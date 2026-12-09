@@ -6,7 +6,7 @@
 
 """Parsing + classification (insight.models)."""
 
-from insight.models import InsiderTransaction, parse_int, parse_money, parse_us_date
+from insight.models import InsiderTransaction, parse_int, parse_money
 
 
 class TestParseMoney:
@@ -48,24 +48,6 @@ class TestParseInt:
 
     def test_negative(self):
         assert parse_int("-500") == -500
-
-
-class TestParseUsDate:
-    def test_basic(self):
-        assert parse_us_date("3/24/2026") == "2026-03-24"
-
-    def test_single_digit_month_day(self):
-        assert parse_us_date("12/1/2025") == "2025-12-01"
-
-    def test_embedded(self):
-        assert parse_us_date("Filed 3/5/2026 (late)") == "2026-03-05"
-
-    def test_invalid_calendar_date(self):
-        assert parse_us_date("13/40/2026") is None
-
-    def test_no_date(self):
-        assert parse_us_date("") is None
-        assert parse_us_date("no date here") is None
 
 
 def _txn(insider, issuer="Barrick Gold"):
