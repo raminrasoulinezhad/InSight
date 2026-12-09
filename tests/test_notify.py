@@ -523,3 +523,43 @@ class TestTheCompanyNameIsALink:
         )
         notify.evaluate_and_notify(p, data)
         assert [name for name, _ in got["links"]] == ["ATH Inc", "FNV Inc"]
+
+
+class TestPriceSanity:
+    def test_usual_price_is_the_median_of_recent_buys_and_sells(self):
+        from insight.aggregate import usual_prices
+
+        recs = [rec("PAAS", "A", "Sell", 100, p * 100, days_ago(5)) for p in (30, 35, 40)]
+        recs.append(rec("PAAS", "A", "Grant", 100, 100.0, days_ago(5)))  # not a trade price
+        recs += [rec("OLD", "A", "Sell", 100, 1000.0, days_ago(400))] * 3
+        assert usual_prices(recs) == {"TSE:PAAS": 35.0}
+
+    def test_a_far_off_price_says_it_looks_wrong(self):
+        r = rec("PAAS", "Pan American", "Sell", 70848, 70848 * 359258.0, days_ago(5))
+        r["usual_price"] = 35.0
+        s = notify._describe(r)
+        assert "filed at 359,258 CAD each, which looks wrong: usually ~35" in s
+        assert notify._trade_detail(r)["suspect"] is True
+
+    def test_a_normal_price_reads_as_before(self):
+        r = rec("PAAS", "A", "Sell", 100, 3600.0, days_ago(5))
+        r["usual_price"] = 35.0
+        assert "(~36 CAD each)" in notify._describe(r)
+
+
+class TestRecentRuns:
+    def test_entries_minutes_apart_are_one_fetch_and_only_the_last_n_return(self, tmp_path):
+        p = tmp_path / "notify.json"
+        times = ["2026-12-01T02:00:00", "2026-12-01T02:00:30", "2026-12-02T02:00:00",
+                 "2026-12-03T02:00:00"]  # fmt: skip
+        (tmp_path / "notifications.log").write_text(
+            "\n".join(json.dumps({"index": i, "time": t + "+00:00"}) for i, t in enumerate(times))
+            + "\nnot json\n"
+        )
+        runs = notify.recent_runs(p, limit=2)
+        assert [len(r["entries"]) for r in runs] == [1, 1]
+        assert runs[0]["start"].startswith("2026-12-03")
+        assert [len(r["entries"]) for r in notify.recent_runs(p)] == [1, 1, 2]
+
+    def test_no_log_is_no_runs(self, tmp_path):
+        assert notify.recent_runs(tmp_path / "notify.json") == []

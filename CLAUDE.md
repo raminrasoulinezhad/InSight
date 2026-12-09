@@ -63,6 +63,11 @@ data services.
 - **Alarms** — per-company / per-person, notifying by email (SMTP) or ntfy push,
   evaluated after each scrape. The **Alarms tab** lists what's watched (split
   Companies / Insiders); delivery setup lives in **Settings ▸ Notifications**.
+- **Notifications tab** — what the last 10 fetches sent, by day, read from
+  `notifications.log` (a gap of 15 min splits one fetch from the next). Each
+  alert logs its trades' numbers; a price over 5x off the company's usual one
+  (median buy/sell price over a year, `aggregate.usual_prices`) is flagged in the
+  tab and called "as filed, looks wrong" in the alert itself.
 - **Open at login** — optional per-user autostart entry (XDG desktop file /
   launchd agent / Startup shortcut) running `insight --window`, toggled in
   **Settings ▸ Startup**.
@@ -234,7 +239,7 @@ insight-scrape ──> marketbeat.scrape_many ──> models.InsiderTransaction
 ```
 insight/
   app.py          local HTTP server + API (/api/data, /api/insiders, /api/watchlist,
-                  /api/notes, /api/settings, /api/autostart, /api/sedi-page,
+                  /api/notes, /api/notifications, /api/settings, /api/autostart, /api/sedi-page,
                   /api/refresh, /api/interviews, /api/ai)
   scrape.py       insight-scrape CLI (targets, output, --discover, --source, prunes)
   marketbeat.py   MarketBeat scraper + discovery + cache/delisted helpers

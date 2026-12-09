@@ -1286,6 +1286,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, ai.public_status())
         elif path == "/api/autostart":
             self._send_json(200, autostart.status())
+        elif path == "/api/notifications":
+            self._send_json(200, {"runs": notify.recent_runs(paths.notify_file())})
         elif path == "/api/notify/config":
             self._send_json(200, notify.public_config(paths.notify_file()))
         else:

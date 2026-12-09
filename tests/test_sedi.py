@@ -255,6 +255,17 @@ class TestParseReportRows:
         # a new group header switches the current insider
         assert recs[2].insider_name == "Eric Sprott"
 
+    def test_debenture_rows_are_not_shares(self):
+        rows = [
+            ["Insider name:", "Brussa, John Albert", ""],
+            ["Security designation:", "Debentures 8.25%", ""],
+            _txn_row("4810111", "2026-12-01", "10 - public market", "+$55,000", "102.0000"),
+            ["Security designation:", "Common Shares", ""],
+            _txn_row("4810112", "2026-12-01", "10 - public market", "+5,000", "13.10"),
+        ]
+        recs = sedi._parse_report_rows(rows, "Cardinal Energy Ltd.", "TSE", "CJ", "u", "now")
+        assert [(r.shares, r.avg_price) for r in recs] == [(5000, 13.1)]
+
 
 class TestSediPageFilename:
     def test_upper_and_extension(self):
@@ -708,7 +719,22 @@ class TestABusyCompanyIsFetchedInPieces:
         assert complete is False
 
 
+@pytest.fixture(autouse=True)
+def _currency_read_long_ago(monkeypatch):
+    """History dates in these tests predate the currency fix; it has its own test."""
+    monkeypatch.setattr(sedi, "_CURRENCY_READ_SINCE", date(2000, 1, 1))
+
+
 class TestAfterTheFirstFullFetchOnlyWhatIsNew:
+    def test_a_full_fetch_before_currency_was_read_is_done_again(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sedi, "_CURRENCY_READ_SINCE", date(2026, 12, 4))
+        h = tmp_path / "h.json"
+        h.write_text(json.dumps({"TSE:X": {"until": "2026-12-08", "full": "2026-10-27"}}))
+        s = sedi.SediScraper(history_path=h)
+        assert s._resumes_from("TSE:X", today=date(2026, 12, 9)) is None
+        h.write_text(json.dumps({"TSE:X": {"until": "2026-12-08", "full": "2026-12-05"}}))
+        assert s._resumes_from("TSE:X", today=date(2026, 12, 9)) == date(2026, 11, 8)
+
     def test_no_history_means_the_whole_window(self, tmp_path: Path):
         s = sedi.SediScraper(history_path=tmp_path / "h.json")
         assert s._resumes_from("TSE:X") is None

@@ -25,6 +25,7 @@ import calendar
 import json
 import os
 import re
+import statistics
 import threading
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -499,6 +500,41 @@ def drop_share_count_prices(records: list[Rec]) -> list[Rec]:
         else:
             cleaned.append(rec)
     return cleaned
+
+
+# A filed unit price this far from the company's usual one is a filing slip, not
+# a trade: a dropped decimal (Pan American's 35.9258 filed as 359258), a
+# debenture priced per 100 of face value, or a dividend per share.
+PRICE_SPREAD = 5.0
+_USUAL_PRICE_DAYS = 365
+_USUAL_PRICE_MIN_TRADES = 3
+
+
+def usual_prices(records: list[Rec], today: date | None = None) -> dict[str, float]:
+    """The median unit price of each company's buys and sells over the last year,
+    keyed 'EXCH:TICKER'. A company with fewer than three priced trades has none:
+    too few to tell a slip from a move."""
+    cutoff = ((today or date.today()) - timedelta(days=_USUAL_PRICE_DAYS)).isoformat()
+    prices: dict[str, list[float]] = {}
+    for r in records:
+        price = r.get("avg_price")
+        if (
+            isinstance(price, int | float)
+            and price > 0
+            and r.get("transaction_type") in ("Buy", "Sell")
+            and (r.get("transaction_date") or "") >= cutoff
+            and r.get("ticker")
+        ):
+            key = f"{(r.get('exchange') or '').upper()}:{str(r['ticker']).upper()}"
+            prices.setdefault(key, []).append(float(price))
+    return {k: statistics.median(v) for k, v in prices.items() if len(v) >= _USUAL_PRICE_MIN_TRADES}
+
+
+def price_looks_wrong(price: float | None, usual: float | None) -> bool:
+    """True when a unit price is more than PRICE_SPREAD times off the usual one."""
+    if not price or not usual:
+        return False
+    return not usual / PRICE_SPREAD <= price <= usual * PRICE_SPREAD
 
 
 def load_all_records(data_dir: Path) -> list[Rec]:

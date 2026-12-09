@@ -309,6 +309,10 @@ _LABEL_RELATION = "insider's relationship to issuer"
 # grids use the same "Label: value" header rows, so tracking all three labels
 # lets one parser read either report.
 _LABEL_ISSUER = "issuer name"
+_LABEL_SECURITY = "security designation"
+# Debt is reported in dollars of face value at a price per 100 (Cardinal's
+# "Debentures 8.25%": +$55,000 at 102), so its rows are not shares at all.
+_DEBT_RE = re.compile(r"debenture|\bnotes?\b|\bbonds?\b", re.IGNORECASE)
 
 
 _CA_EXCHANGES = {"TSE", "TSX", "TSXV", "CSE", "NEO", "CNSX"}
@@ -434,6 +438,7 @@ def _parse_report_rows(
     insider = ""
     role = ""
     current_issuer = issuer
+    debt = False
     out: list[InsiderTransaction] = []
     for row in rows:
         label = _group_label(row)
@@ -441,10 +446,15 @@ def _parse_report_rows(
             key, value = label
             if key == _LABEL_INSIDER:
                 insider = value
+                debt = False
+            elif key == _LABEL_SECURITY:
+                debt = bool(_DEBT_RE.search(value))
             elif key == _LABEL_RELATION:
                 role = _clean_relationship(value)
             elif key == _LABEL_ISSUER and value:
                 current_issuer = value
+            continue
+        if debt:
             continue
         same = _same_issuer(current_issuer, issuer)
         rec = _report_row_to_record(
@@ -688,6 +698,10 @@ _MAX_SPLITS = 6
 _OVERLAP_DAYS = 30
 # How often a company gets a full fetch again (re-learning its SEDI name).
 _FULL_REFRESH_DAYS = 90
+# Before this day a SEDI row's currency was not read, so every price was stamped
+# CAD (Shopify's USD sales among them). A full fetch from before it does not
+# count: one new full fetch replaces those rows with the currency SEDI shows.
+_CURRENCY_READ_SINCE = date(2026, 12, 4)
 # How long a SEDI page may take to show the next control. The wait returns as
 # soon as that control (or the bot check) is on screen; this only bounds a page
 # that never arrives. There is no fixed pause after it, and none between
@@ -1426,6 +1440,8 @@ class SediScraper:
             until = date.fromisoformat(entry["until"])
             full = date.fromisoformat(entry.get("full") or entry["until"])
         except (KeyError, ValueError):
+            return None
+        if full < _CURRENCY_READ_SINCE:
             return None
         if ((today or self._today or date.today()) - full).days >= _FULL_REFRESH_DAYS:
             return None

@@ -385,6 +385,15 @@
     padding:2px 6px; border-radius:5px; background:var(--panel2); color:var(--muted); }
   .alarm-row .lbl { flex:1; font-weight:600; }
   .hint { color:var(--muted); font-size:12px; margin:4px 0 0; }
+  .notif-day { margin:18px 0 8px; font-size:15px; }
+  .notif-run { color:var(--muted); font-size:12px; margin:10px 0 6px; }
+  .notif { padding:10px 12px; border:1px solid var(--line); border-radius:8px;
+    margin-bottom:8px; background:var(--panel); }
+  .notif ul { margin:6px 0 0; padding-left:18px; }
+  .notif table { border-collapse:collapse; font-size:12px; margin-top:8px; width:100%; }
+  .notif th, .notif td { text-align:left; padding:3px 6px; border-top:1px solid var(--line); }
+  .notif th { color:var(--muted); font-weight:600; }
+  .notif tr.suspect td { color:var(--sell); }
   .grid {
     display:grid; gap:12px;
     grid-template-columns:repeat(auto-fill,minmax(280px,1fr));
@@ -578,6 +587,7 @@
     <button data-view="stakes">Stakes</button>
     <button data-view="interviews">Interviews</button>
     <button data-view="alarms">Alarms</button>
+    <button data-view="notifications">Notifications</button>
     <button data-view="chart">Chart</button>
     <button id="back" class="back-btn" disabled
       title="Go back to where you were (Alt+←)">← Back</button>
@@ -1003,6 +1013,7 @@ function setMeta(d){
 function render(){
   if (STATE.view === "interviews") return renderInterviews();
   if (STATE.view === "alarms") return renderAlarms();
+  if (STATE.view === "notifications") return renderNotifications();
   if (STATE.view === "insiders") return renderInsiders();
   if (STATE.view === "chart") return renderChart();
   if (STATE.view === "graph") return renderGraph();
@@ -1993,6 +2004,69 @@ function renderAlarms(){
   }));
 }
 
+/* ---- Notifications tab ---------------------------------------------------
+   What the last ten fetches sent, by day. Alerts sent since prices were checked
+   carry each trade's numbers, so a price that looks wrong can be traced. */
+function notifDays(runs){
+  const days = [];
+  for (const run of runs || []){
+    const day = new Date(run.start).toLocaleDateString(undefined,
+      {weekday:"short", year:"numeric", month:"short", day:"numeric"});
+    if (!days.length || days[days.length - 1].day !== day) days.push({day, runs: []});
+    days[days.length - 1].runs.push(run);
+  }
+  return days;
+}
+
+// shares x price should be the total; a gap over 1% means one of them is off.
+function totalMismatch(t){
+  if (!t.shares || !t.avg_price || !t.total_value) return false;
+  return Math.abs(t.shares * t.avg_price - t.total_value) > 0.01 * Math.abs(t.total_value);
+}
+
+function notifTrades(trades){
+  if (!trades || !trades.length) return "";
+  const num = v => v == null ? "–" : Number(v).toLocaleString(undefined, {maximumFractionDigits: 4});
+  const rows = trades.map(t => {
+    const bad = t.suspect || totalMismatch(t);
+    const why = [t.suspect && "price far from usual", totalMismatch(t) && "total ≠ shares × price"]
+      .filter(Boolean).join(", ");
+    return `<tr class="${bad ? "suspect" : ""}">
+      <td>${esc(t.transaction_date)}</td><td>${esc(t.insider_name)}</td>
+      <td>${esc(t.transaction_type)}</td><td>${num(t.shares)}</td>
+      <td>${num(t.avg_price)} ${esc(t.currency || "")}</td><td>${num(t.total_value)}</td>
+      <td>${num(t.usual_price)}</td><td>${esc(t.source || "")}</td>
+      <td>${bad ? "⚠ " + esc(why) : "ok"}</td></tr>`;
+  }).join("");
+  return `<table><thead><tr><th>Date</th><th>Insider</th><th>Type</th><th>Shares</th>
+    <th>Price each</th><th>Total</th><th>Usual price</th><th>Source</th><th>Check</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function renderNotifications(){
+  const runs = STATE.notifRuns || [];
+  const count = runs.reduce((n, r) => n + r.entries.length, 0);
+  const flagged = runs.reduce((n, r) => n + r.entries.reduce((m, e) =>
+    m + (e.trades || []).filter(t => t.suspect || totalMismatch(t)).length, 0), 0);
+  setStats(runs.length, "fetches", count, "notifications", flagged, "prices to check");
+  document.getElementById("datameta").textContent = "what the last 10 fetches sent";
+  document.getElementById("foot").textContent =
+    "Every notification is kept on this computer. The usual price is the median of the company's buys and sells over the last year; a price over 5 times off it is flagged.";
+  const time = iso => new Date(iso).toLocaleTimeString(undefined, {hour:"2-digit", minute:"2-digit"});
+  const body = notifDays(runs).map(d => `<h3 class="notif-day">${esc(d.day)}</h3>` +
+    d.runs.map(run => `<p class="notif-run">Fetch at ${esc(time(run.start))} ·
+        ${run.entries.length} notification${run.entries.length === 1 ? "" : "s"}</p>` +
+      run.entries.map(e => {
+        const sent = (e.channels || []).map(c => c.channel + (c.ok ? " ✓" : " ✗")).join(", ");
+        return `<div class="notif"><b>${esc(e.label || e.title || "")}</b>
+          <span class="hint">#${esc(e.index)} · ${esc(sent || "not sent")}</span>
+          <ul>${(e.lines || []).map(l => `<li>${esc(l)}</li>`).join("")}</ul>
+          ${notifTrades(e.trades)}</div>`;
+      }).join("")).join("")).join("");
+  document.getElementById("feed").innerHTML =
+    body || `<div class="nodata">No notifications yet. They appear here after a fetch finds a new trade for an alarm.</div>`;
+}
+
 function collectNotifySettings(){
   const v = id => document.getElementById(id).value.trim();
   return {
@@ -2625,6 +2699,16 @@ async function addFoundCompany(btn){
 async function load(){
   if (STATE.view === "interviews"){ await loadInterviews(); render(); return; }
   if (STATE.view === "alarms"){ await loadAlarms(); render(); return; }
+  if (STATE.view === "notifications"){
+    try {
+      STATE.notifRuns = (await (await fetch("/api/notifications")).json()).runs || [];
+      render();
+    } catch(e){
+      document.getElementById("feed").innerHTML =
+        `<div class="nodata">Failed to load notifications: ${esc(e.message)}</div>`;
+    }
+    return;
+  }
   if (STATE.view === "graph"){
     try {
       const [r, s] = await Promise.all([
@@ -3278,6 +3362,7 @@ function applyViewChrome(){
   // Both of these tabs have their own controls; the shared filter row means
   // nothing on either.
   const ownControls = STATE.view === "alarms" || STATE.view === "interviews"
+    || STATE.view === "notifications"
     || STATE.view === "chart" || STATE.view === "graph" || STATE.view === "stakes";
   document.body.classList.toggle("chart-view", STATE.view === "chart");
   hideAdder();

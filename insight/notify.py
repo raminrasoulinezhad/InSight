@@ -55,7 +55,13 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from .aggregate import _person_key, _txn_key, load_all_records
+from .aggregate import (
+    _person_key,
+    _txn_key,
+    load_all_records,
+    price_looks_wrong,
+    usual_prices,
+)
 
 _LOGO = resources.files("insight").joinpath("webui", "icon.png")
 
@@ -136,6 +142,56 @@ def _append_log(log_path: Path, entry: dict[str, Any]) -> None:
             f.write(json.dumps(entry) + "\n")
     except OSError:
         pass  # the log is a debugging aid, not worth failing a scrape over
+
+
+_DETAIL_FIELDS = (
+    "issuer_name", "exchange", "ticker", "insider_name", "transaction_type",
+    "transaction_date", "shares", "avg_price", "currency", "total_value", "source",
+    "usual_price",
+)  # fmt: skip
+
+
+def _trade_detail(rec: dict[str, Any]) -> dict[str, Any]:
+    """What the Notifications tab shows to check one alert's price by hand."""
+    out = {k: rec.get(k) for k in _DETAIL_FIELDS}
+    out["suspect"] = price_looks_wrong(rec.get("avg_price"), rec.get("usual_price"))
+    return out
+
+
+# Alerts of one fetch are logged seconds apart; fetches are hours apart.
+# shortcut: a gap splits runs, so two fetches within 15 min read as one; store a
+# run id per entry if that ever matters.
+_RUN_GAP = timedelta(minutes=15)
+
+
+def recent_runs(path: Path, limit: int = 10) -> list[dict[str, Any]]:
+    """The notifications of the last `limit` fetches, newest first, each as
+    {start, end, entries} with its entries in the order they were sent."""
+    entries: list[dict[str, Any]] = []
+    try:
+        lines = _log_file(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            e = json.loads(line)
+            e["_t"] = datetime.fromisoformat(e["time"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        entries.append(e)
+    entries.sort(key=lambda e: e["_t"])
+    runs: list[list[dict[str, Any]]] = []
+    for e in entries:
+        if runs and e["_t"] - runs[-1][-1]["_t"] <= _RUN_GAP:
+            runs[-1].append(e)
+        else:
+            runs.append([e])
+    out = []
+    for run in reversed(runs[-limit:]):
+        for e in run:
+            del e["_t"]
+        out.append({"start": run[0]["time"], "end": run[-1]["time"], "entries": run})
+    return out
 
 
 # ---- alarms -------------------------------------------------------------------
@@ -339,9 +395,18 @@ def _num(v: float) -> str:
 
 
 def _price_suffix(rec: dict[str, Any]) -> str:
-    """' (~50.5 CAD each)' from avg_price, falling back to total value."""
+    """' (~50.5 CAD each)' from avg_price, falling back to total value.
+
+    A price far from the company's usual one (`usual_price`, set by the caller)
+    is said to be as filed, with the usual price beside it, so a slip in the
+    filing is not read as a real trade price.
+    """
     cur = rec.get("currency") or ""
     price = rec.get("avg_price")
+    usual = rec.get("usual_price")
+    if price and usual and price_looks_wrong(price, usual):
+        unit = f" {cur}" if cur else ""
+        return f" (filed at {_num(price)}{unit} each, which looks wrong: usually ~{_num(usual)})"
     if price:
         return f" (~{_num(price)} {cur} each)" if cur else f" (~{_num(price)} each)"
     val = rec.get("total_value")
@@ -639,7 +704,9 @@ def evaluate_and_notify(path: Path, data_dir: Path) -> dict[str, Any]:
     if not alarms:
         return {"sent": 0, "checked": 0}
 
-    records = _recent(load_all_records(data_dir))
+    every = load_all_records(data_dir)
+    usual = usual_prices(every)
+    records = _recent(every)
     by_key = {_key(r): r for r in records}
     log_path = _log_file(path)
     index = _next_index(log_path)
@@ -666,7 +733,11 @@ def evaluate_and_notify(path: Path, data_dir: Path) -> dict[str, Any]:
             (by_key[k] for k in new if k in by_key),
             key=lambda r: r.get("transaction_date") or "",
         )
-        recs = [r for r in recs if _alertable(r)]  # drop grants / option exercises
+        recs = [
+            {**r, "usual_price": usual.get(f"{r.get('exchange')}:{r.get('ticker')}".upper())}
+            for r in recs
+            if _alertable(r)  # drop grants / option exercises
+        ]
         if not recs:
             # Only compensation events arrived — nothing to alert, but fold them
             # into the baseline so they aren't re-examined on every future scrape.
@@ -690,6 +761,7 @@ def evaluate_and_notify(path: Path, data_dir: Path) -> dict[str, Any]:
                 "label": label,
                 "title": title,
                 "lines": lines,
+                "trades": [_trade_detail(r) for r in recs],
                 "delivered": ok,
                 "channels": channels,
             },
