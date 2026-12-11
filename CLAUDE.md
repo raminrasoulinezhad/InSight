@@ -42,7 +42,9 @@ data services.
   track and an LLM extracts what was said about each company, as short bullets
   tagged `[Speaker - Date]`. Companies already followed take their bullets into
   their notes; the rest sit under **Add suggested companies**, where one click
-  adds the company *and* files the comments. Shares the refresh job slot. Needs a
+  adds the company *and* files the comments. Links queue in the background, apart
+  from the refresh slot (no browser needed): paste one, press Enter, paste the
+  next; one worker reads them in order. Needs a
   free LLM key (Settings, AI, or `.env.example`); without one the tab says so.
 - **Watchlist** — add by name (TradingView resolver) / remove.
 - **↻ Fetch all** — the only fetch button, one job: SEDI for the Canadian
@@ -201,6 +203,24 @@ reload, Python edits need an app restart.
   the authority on the ticker (the model only guesses). Never put the watchlist in
   the prompt: offered as a spelling reference it snapped "Free Gold" onto
   Freehold Royalties, a *followed* company. Notes are appended, never replaced.
+  Two passes: the first (JSON mode) must quote the transcript for every bullet,
+  and a bullet whose quote is not there is dropped, which also drops board-bio
+  names. The second gives every corrected or unsure name, in batches of 5, to a
+  model with two tools (`llm.complete(tools=…)`): `search_insight_companies`
+  (InSight's own filed issuers + watchlist, the closest 5 only, never the whole
+  list) and `search_listings` (TradingView, Canadian/US stocks only). It may only
+  pick a listing a search returned, and the pick must spell like what was heard
+  (`sounds_like`, which stopped Dora→Royal Gold and Dara→Tudor Gold). OpenRouter
+  runs with `require_parameters`, so JSON mode and tools reach only models that
+  honour them; a 400/404 for those falls back to a plain call.
+  Three engines, picked on the Interviews tab (saved in settings): **free**
+  (the routes above), **claude** (the same two passes through the user's own
+  `claude -p`, `claude_code.ClaudeCodeRouter`; tool calls are JSON replies
+  answered with `--resume`) and **claude_agent** (one `claude -p` run allowed
+  only its lookup command, `python -m insight.interviews lookup`, and
+  WebSearch; `confirm_pick` re-checks every ticker it chose). Claude Code runs
+  on the user's plan with `--setting-sources ""` and `--strict-mcp-config`, in
+  InSight's cache folder; never `--bare`, which cannot read the login.
 - **The watchlist is the source of truth for the Companies tab** (gated). The
   Insiders tab is intentionally *not* gated — it spans all scraped data. That
   asymmetry is why a cross-link from an insider to a company can land on nothing;
@@ -267,6 +287,7 @@ insight/
   issuers.py      name -> issuer resolver (TradingView) + watchlist add/remove
   interviews.py   YouTube transcript -> per-company bullets, matched to the watchlist
   ai.py           which LLM keys are on; keys typed in Settings stay on this computer
+  claude_code.py  the user's `claude` CLI as an interview engine (passes or one agent run)
   llm.py          routes one LLM call across the keys Settings (or .env) has turned on
   notify.py       alarms + notifications (email/ntfy), evaluated after each scrape
   models.py       InsiderTransaction schema + parsing helpers

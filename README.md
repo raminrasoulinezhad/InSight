@@ -131,20 +131,34 @@ Both sources merge into the same view.
 
 The **Interviews** tab reads what people *say*, next to what insiders *do*.
 
-1. Paste a YouTube interview link and click **Analyse**.
+1. Paste a YouTube interview link and press **Enter** (or click **Analyse**).
+   It is read in the background: paste the next link straight away, or keep
+   using the app. Waiting and running links are listed on the tab.
 2. InSight reads the video's captions and pulls out every company discussed,
    as short bullets in the speaker's own words, each tagged with who said it
-   and when: *[Rick Rule - Aug 13 2026] Execution has been superb.*
-3. Companies you already follow get **+ Add comments to notes**.
-4. Companies you don't are listed under **Add suggested companies**, where one
+   and when: *[Rick Rule - Aug 13 2026] Execution has been superb.* A **▶ 12:30**
+   link opens the video where the company comes up.
+3. Misheard names ("Magotteaux" for Mogotes Metals) are looked up against the
+   listings and the companies InSight already knows. A name still in doubt is
+   marked **name unsure**.
+4. Companies you already follow get **+ Add comments to notes**.
+5. Companies you don't are listed under **Add suggested companies**, where one
    click adds the company *and* files the comments against it.
 
 Nothing is written until you click. Bullets are what the speaker said, not
 fact, and many such interviews are paid promotion, so read them that way.
 
-This needs a free LLM key: copy `.env.example` to `.env` and add one. Several
-keys from different providers can be listed, and InSight picks whichever has
-room left.
+**Who reads it** is a choice beside the link box, remembered for next time:
+
+| Choice | Needs | Good to know |
+|---|---|---|
+| **Free models** | a free key, e.g. OpenRouter, under **Settings ▸ AI** (or in `.env`, see `.env.example`) | No cost. About 50 requests a day on a free OpenRouter account, so 3 to 12 interviews. Name checks are weaker. |
+| **Claude Code** | [Claude Code](https://claude.com/claude-code) installed and signed in (run `claude` once) | Uses your own Claude plan. Same steps as the free models, much better at names. |
+| **Claude Code agent** | the same | One run that also searches the web to place a name. The best names; uses more of your plan. |
+
+A choice this computer cannot run is greyed out, with what to install or add.
+InSight never sees your Claude login: it runs your own `claude` command, with
+your Claude Code settings, hooks and MCP servers left out.
 
 > **Upgrading from an older InSight?** This tab added a dependency, so update
 > the installed copy once (`uv tool upgrade insight`) or the tab will report

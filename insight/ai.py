@@ -66,7 +66,7 @@ class Provider:
 
 # OpenRouter first: it is the one the settings page offers at the top, and its
 # priority is the lowest, so a turned-on key is tried before the others.
-# `openrouter/free` is a free router. It picks a model that costs nothing.
+# Both routes use free models only, so the key is never billed.
 # The other blocks match .env.example so a key that already lives there keeps
 # the same models and the same limits.
 PROVIDERS: tuple[Provider, ...] = (
@@ -75,20 +75,45 @@ PROVIDERS: tuple[Provider, ...] = (
         label="OpenRouter",
         env_key="OPENROUTER_API_KEY",
         blurb=(
-            "Free models only, so this key is not billed. OpenRouter picks a "
-            "free model for each interview. About 20 requests a minute."
+            "Free models only, so this key is not billed. Uses NVIDIA Nemotron "
+            "Super, and OpenRouter's free router when it is busy. About 20 "
+            "requests a minute, and 50 a day on an account with no credit."
         ),
         routes=(
+            # Pinned: the one free model that did both interview calls in a
+            # Dec 2026 bake-off (quoted every bullet, 4/5 hard names, no wrong
+            # pick). Muse-ember, Flint and Nemotron Ultra returned empty
+            # replies on a 15k-token transcript; Gemma 4 was rate-limited.
             Spec(
                 name="openrouter",
                 base_url="https://openrouter.ai/api/v1",
-                model="openrouter/free",
+                model="nvidia/nemotron-3.5-super-vl:free",
                 priority=5,
+                rpm=20,
+                context=1_000_000,
+                # A long Q&A ran past 8k and lost its last companies.
+                max_output=16_384,
+                headers=_OPENROUTER_HEADERS,
+                # require_parameters: only a model that honours every switch
+                # sent (JSON mode, tools) may answer; none at all is a 404.
+                extra_body=(
+                    '{"reasoning": {"enabled": false}, "provider": {"require_parameters": true}}'
+                ),
+            ),
+            # The fallback when that model is busy: OpenRouter's free router,
+            # which picks any free model per call, so quality varies.
+            Spec(
+                name="openrouter_free",
+                base_url="https://openrouter.ai/api/v1",
+                model="openrouter/free",
+                priority=6,
                 rpm=20,
                 context=131_072,
                 max_output=8_192,
                 headers=_OPENROUTER_HEADERS,
-                extra_body='{"reasoning": {"enabled": false}}',
+                extra_body=(
+                    '{"reasoning": {"enabled": false}, "provider": {"require_parameters": true}}'
+                ),
             ),
         ),
     ),

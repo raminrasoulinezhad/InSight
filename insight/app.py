@@ -908,63 +908,159 @@ def _fetch_all_summary(
     return got_any, warn, f"{head}. {'; '.join(clauses)}."
 
 
-def _do_interview(url: str) -> None:
-    """Fetch one interview's transcript and extract it, on the shared job slot.
+# Interviews have their own queue, apart from the refresh slot: they need no
+# browser, so a link pasted during a Fetch all (or during another interview)
+# waits its turn instead of being refused. One worker reads them in order, which
+# keeps the free LLM keys' per-minute limits out of reach.
+_iv_lock = threading.Lock()
+_iv_jobs: list[dict] = []  # {video_id, url, state: queued|running|failed, message}
+_iv_worker: threading.Thread | None = None
 
-    Runs on a thread so the UI keeps its progress bar. Every failure is reported
-    through `_refresh` rather than raised: this is a user-initiated fetch of a
-    third-party page, and the ways it can fail (no captions, no AI key, every
-    route rate-limited) are all ordinary.
+
+def _queue_interview(url: str, engine: str = "", model: str = "") -> dict:
+    """Add a link to the queue, starting the worker if it is idle.
+
+    A video already waiting or being read is not queued twice; a failed one is
+    tried again.
+    """
+    global _iv_worker
+    vid = interviews.video_id(url)
+    with _iv_lock:
+        for job in _iv_jobs:
+            if job["video_id"] == vid and job["state"] != "failed":
+                return dict(job)
+        _iv_jobs[:] = [j for j in _iv_jobs if j["video_id"] != vid]
+        prefs = settings.load_settings(paths.settings_file())
+        job = {
+            "video_id": vid,
+            "url": url,
+            "state": "queued",
+            "message": "Waiting…",
+            "title": "",
+            # Chosen when queued, so changing the selector later does not
+            # change what a waiting link is read with.
+            "engine": engine if engine in settings.ENGINES else prefs["interview_engine"],
+            "model": model if model in settings.CLAUDE_MODELS else prefs["claude_model"],
+        }
+        _iv_jobs.append(job)
+        if _iv_worker is None or not _iv_worker.is_alive():
+            _iv_worker = threading.Thread(target=_interview_worker, daemon=True)
+            _iv_worker.start()
+        return dict(job)
+
+
+def _interview_engines() -> dict[str, dict[str, object]]:
+    """Which engines can run on this computer, and what to do about one that
+    cannot. Checked on every request, so installing Claude Code or adding a key
+    shows without a restart."""
+    from .claude_code import executable
+    from .llm import default_router
+
+    try:
+        free = bool(default_router().routes)
+    except Exception:
+        free = False
+    claude = bool(executable())
+    no_claude = (
+        "Claude Code is not installed on this computer. Install it "
+        "(https://claude.com/claude-code), sign in once by running `claude`, then reload."
+    )
+    return {
+        "free": {"ok": free, "why": "" if free else "Add a free key under Settings, AI."},
+        "claude": {"ok": claude, "why": "" if claude else no_claude},
+        "claude_agent": {"ok": claude, "why": "" if claude else no_claude},
+    }
+
+
+def _interview_queue() -> list[dict]:
+    with _iv_lock:
+        return [dict(j) for j in _iv_jobs]
+
+
+def _dismiss_interview(vid: str) -> bool:
+    """Drop a failed job from the list. True when one was there."""
+    with _iv_lock:
+        kept = [j for j in _iv_jobs if not (j["video_id"] == vid and j["state"] == "failed")]
+        removed = len(kept) != len(_iv_jobs)
+        _iv_jobs[:] = kept
+    return removed
+
+
+def _interview_worker() -> None:
+    global _iv_worker
+    while True:
+        with _iv_lock:
+            job = next((j for j in _iv_jobs if j["state"] == "queued"), None)
+            if job is None:
+                _iv_worker = None  # under the lock: a new link sees an idle worker
+                return
+            job.update(state="running", message="Fetching the transcript…")
+        _do_interview(job)
+
+
+def _do_interview(job: dict) -> None:
+    """Fetch one interview's transcript and extract it.
+
+    Every failure is kept on the job rather than raised: this is a
+    user-initiated fetch of a third-party page, and the ways it can fail (no
+    captions, no AI key, every route rate-limited) are all ordinary.
     """
     from .llm import NoRouteAvailable, default_router
 
+    def say(**kw: object) -> None:
+        with _iv_lock:
+            job.update(kw)
+
     try:
-        vid = interviews.video_id(url)
-        with _refresh_lock:
-            _refresh.update(message="Fetching the transcript…", done=0, total=3, label="")
+        vid = job["video_id"]
         title = interviews.fetch_title(vid)
+        say(title=title)
         published = interviews.fetch_published(vid)
         transcript = interviews.fetch_transcript(vid)
         if not transcript.strip():
             raise ValueError("this video has no captions to read")
 
-        router = default_router()
-        if not router.routes:
-            raise ValueError("no AI key is turned on. Open Settings, then AI, and add one.")
+        engine = job.get("engine") or "free"
+        router = None
+        if engine == "free":
+            router = default_router()
+            if not router.routes:
+                raise ValueError("no AI key is turned on. Open Settings, then AI, and add one.")
+        else:
+            from .claude_code import executable
 
-        with _refresh_lock:
-            _refresh.update(
-                message=f"Reading “{title or vid}”…", done=1, total=3, label=title or vid
-            )
-        extraction = interviews.extract(
-            router,
+            if not executable():
+                raise ValueError("Claude Code is not installed here (no `claude` command).")
+
+        say(
+            message={
+                "free": "Reading the transcript and checking names…",
+                "claude": "Claude Code is reading the transcript and checking names…",
+                "claude_agent": "Claude Code agent is reading and looking names up…",
+            }.get(engine, "Reading…")
+        )
+        from .aggregate import load_all_records
+
+        watchlist = interviews.load_watchlist(CONFIG)
+        extraction = interviews.run_engine(
+            engine,
             transcript,
-            watchlist=interviews.load_watchlist(CONFIG),
-            url=url,
+            router=router,
+            model=job.get("model") or "sonnet",
+            known=interviews.known_companies(load_all_records(DATA_DIR), watchlist),
+            watchlist=watchlist,
+            url=job["url"],
             vid=vid,
             title=title,
             published=published,
         )
         interviews.save_extraction(interviews.as_dict(extraction))
-        found = len(extraction.mentions)
-        with _refresh_lock:
-            _refresh.update(
-                running=False,
-                finished=True,
-                ok=True,
-                done=3,
-                total=3,
-                message=f"{found} companies found in “{title or vid}”",
-            )
+        with _iv_lock:  # done: the saved card takes its place
+            _iv_jobs[:] = [j for j in _iv_jobs if j is not job]
     except NoRouteAvailable as e:
-        _finish_interview(f"every LLM route declined: {str(e).splitlines()[0]}")
+        say(state="failed", message=f"every LLM route declined: {str(e).splitlines()[0]}")
     except Exception as e:
-        _finish_interview(f"{type(e).__name__}: {e}")
-
-
-def _finish_interview(msg: str) -> None:
-    with _refresh_lock:
-        _refresh.update(running=False, finished=True, ok=False, message=msg, label="")
+        say(state="failed", message=f"{type(e).__name__}: {e}")
 
 
 def _apply_bullets(video_id: str, company: str) -> tuple[bool, str]:
@@ -1116,7 +1212,14 @@ class Handler(BaseHTTPRequestHandler):
                 payload["phases"] = [dict(p) for p in (_refresh.get("phases") or [])]
             self._send_json(200, payload)
         elif path == "/api/interviews":
-            self._send_json(200, {"videos": interviews.load_saved()})
+            self._send_json(
+                200,
+                {
+                    "videos": interviews.load_saved(),
+                    "queue": _interview_queue(),
+                    "engines": _interview_engines(),
+                },
+            )
         elif path == "/api/notes":
             self._send_json(200, {"notes": notes.load_notes(paths.notes_file())})
         elif path == "/api/stakes":
@@ -1206,33 +1309,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(202, {"started": True, "name": name})
         elif parsed.path == "/api/interviews":
             try:
-                url = str(self._read_json().get("url", "")).strip()
+                body = self._read_json()
+                url = str(body.get("url", "")).strip()
+                engine, model = str(body.get("engine") or ""), str(body.get("model") or "")
                 interviews.video_id(url)  # reject a non-YouTube link before starting
+                if engine and engine not in settings.ENGINES:
+                    raise ValueError(f"unknown engine {engine!r}")
             except Exception as e:
                 self._send_json(400, {"started": False, "msg": f"bad request: {e}"})
                 return
-            with _refresh_lock:
-                # Shares the refresh slot, like the insider search: one long job
-                # at a time keeps the single progress bar honest.
-                if _refresh["running"]:
-                    self._send_json(409, {"started": False, **_refresh})
-                    return
-                _refresh.update(
-                    running=True,
-                    finished=False,
-                    ok=False,
-                    warn=False,
-                    attention=False,
-                    phase="",
-                    message="Starting…",
-                    date=None,
-                    done=0,
-                    total=0,
-                    label="",
-                    phases=[],
-                )
-            threading.Thread(target=_do_interview, args=(url,), daemon=True).start()
-            self._send_json(202, {"started": True})
+            job = _queue_interview(url, engine, model)
+            self._send_json(202, {"started": True, "job": job, "queue": _interview_queue()})
         elif parsed.path == "/api/interviews/apply":
             try:
                 body = self._read_json()
@@ -1401,7 +1488,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/interviews":
             vid = urllib.parse.parse_qs(parsed.query).get("video", [""])[0]
-            removed = interviews.forget(vid)
+            removed = _dismiss_interview(vid) | interviews.forget(vid)
             self._send_json(200 if removed else 404, {"removed": removed})
         elif parsed.path == "/api/watchlist":
             qs = urllib.parse.parse_qs(parsed.query)

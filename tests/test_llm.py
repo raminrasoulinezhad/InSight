@@ -13,6 +13,7 @@ network or the wall clock.
 from __future__ import annotations
 
 import json
+from typing import ClassVar
 
 import pytest
 
@@ -453,3 +454,94 @@ class TestTheExampleFileCarriesNoSecrets:
 
         ignored = (Path(__file__).resolve().parent.parent / ".gitignore").read_text()
         assert "\n.env\n" in "\n" + ignored
+
+
+class TestJsonModeAndTools:
+    """JSON mode and tool calls: asked for when wanted, dropped when a free
+    model refuses them, and a tool loop that always ends in an answer."""
+
+    @staticmethod
+    def scripted(*replies):
+        sent: list[dict] = []
+        queue = list(replies)
+
+        def transport(url, headers, body, timeout):
+            sent.append(json.loads(body))
+            status, payload = queue.pop(0)
+            return status, {}, json.dumps(payload).encode()
+
+        r = llm.LLMRouter(
+            [route("a", "m-a")], ledger=llm.Ledger(None, FakeClock()), transport=transport
+        )
+        return r, sent
+
+    @staticmethod
+    def said(message, prompt_tokens=10, total_tokens=15):
+        return 200, {
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": prompt_tokens, "total_tokens": total_tokens},
+        }
+
+    @staticmethod
+    def call(i):
+        return {
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": f"c{i}",
+                    "type": "function",
+                    "function": {"name": "look", "arguments": json.dumps({"q": i})},
+                }
+            ],
+        }
+
+    TOOLS: ClassVar[list[dict]] = [{"type": "function", "function": {"name": "look"}}]
+
+    def test_json_mode_is_asked_for(self):
+        r, sent = self.scripted(self.said({"content": "{}"}))
+        r.complete("p", json_mode=True)
+        assert sent[0]["response_format"] == {"type": "json_object"}
+
+    def test_a_tool_call_is_run_and_answered_on_the_same_route(self):
+        r, sent = self.scripted(self.said(self.call(1)), self.said({"content": "done"}))
+        c = r.complete("p", tools=self.TOOLS, run_tool=lambda name, args: f"{name}:{args['q']}")
+        assert c.text == "done" and c.tool_calls == ['look({"q": 1})']
+        tool = {"role": "tool", "tool_call_id": "c1", "content": "look:1"}
+        assert sent[1]["messages"][-1] == tool
+        # Both rounds are paid for.
+        assert (c.input_tokens, c.output_tokens) == (20, 10)
+
+    def test_the_last_round_forbids_more_calls(self):
+        r, sent = self.scripted(
+            self.said(self.call(1)), self.said(self.call(2)), self.said({"content": "done"})
+        )
+        c = r.complete("p", tools=self.TOOLS, run_tool=lambda n, a: "x", max_tool_rounds=2)
+        assert c.text == "done"
+        assert [s.get("tool_choice") for s in sent] == [None, None, "none"]
+
+    def test_a_failing_tool_is_reported_to_the_model_not_raised(self):
+        def boom(name, args):
+            raise OSError("offline")
+
+        r, sent = self.scripted(self.said(self.call(1)), self.said({"content": "ok"}))
+        assert r.complete("p", tools=self.TOOLS, run_tool=boom).text == "ok"
+        assert "offline" in sent[1]["messages"][-1]["content"]
+
+    def test_openrouters_no_fitting_model_404_falls_back_rather_than_disabling(self):
+        r, sent = self.scripted(
+            (404, {"error": {"message": "No endpoints found that support tool use"}}),
+            self.said({"content": "{}"}),
+        )
+        assert r.complete("p", json_mode=True).text == "{}"
+        assert "response_format" not in sent[1]
+        assert not r.ledger.blocked(r.routes[0], 10, 20)  # still usable
+
+    def test_a_model_that_refuses_json_mode_is_asked_plainly(self):
+        r, sent = self.scripted(
+            (400, {"error": {"message": "response_format not supported"}}),
+            self.said({"content": "{}"}),
+        )
+        c = r.complete("p", json_mode=True, tools=self.TOOLS, run_tool=lambda n, a: "")
+        assert c.text == "{}"
+        assert "response_format" in sent[0] and "tools" in sent[0]
+        assert "response_format" not in sent[1] and "tools" not in sent[1]

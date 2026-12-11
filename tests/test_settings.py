@@ -25,6 +25,8 @@ class TestLoad:
             "auto": False,
             "auto_dark": settings.DEFAULT_AUTO_DARK,
             "auto_light": settings.DEFAULT_AUTO_LIGHT,
+            "interview_engine": "free",
+            "claude_model": "sonnet",
         }
 
     def test_corrupt_file_gives_defaults_instead_of_raising(self, tmp_path: Path):
@@ -192,3 +194,22 @@ class TestStaysInStepWithTheUI:
             ui[mode].add(tid)
         assert ui["dark"] == set(settings.DARK_THEMES)
         assert ui["light"] == set(settings.LIGHT_THEMES)
+
+
+class TestInterviewEngine:
+    def test_the_engine_and_model_round_trip(self, tmp_path: Path):
+        p = tmp_path / "s.json"
+        assert settings.save_settings(
+            p, {"interview_engine": "claude_agent", "claude_model": "opus"}
+        )[0]
+        got = settings.load_settings(p)
+        assert (got["interview_engine"], got["claude_model"]) == ("claude_agent", "opus")
+
+    def test_an_unknown_engine_is_refused(self, tmp_path: Path):
+        assert not settings.save_settings(tmp_path / "s.json", {"interview_engine": "gpt"})[0]
+
+    def test_the_lists_match_the_modules_that_use_them(self):
+        from insight import claude_code, interviews
+
+        assert settings.ENGINES == interviews.ENGINES
+        assert settings.CLAUDE_MODELS == claude_code.MODELS

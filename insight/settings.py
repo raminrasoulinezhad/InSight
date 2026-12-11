@@ -39,6 +39,12 @@ DARK_THEMES = ("dark", "midnight", "terminal", "caramel", "chic")
 LIGHT_THEMES = ("light", "newsprint", "sage", "lemon", "canadian")
 THEMES = DARK_THEMES + LIGHT_THEMES
 
+# Who reads an interview: the free models, Claude Code running the same passes,
+# or one agentic Claude Code run. Kept in step with interviews.ENGINES and
+# claude_code.MODELS (a test checks both).
+ENGINES = ("free", "claude", "claude_agent")
+CLAUDE_MODELS = ("sonnet", "opus", "haiku")
+
 DEFAULT_THEME = "dark"
 DEFAULT_AUTO_DARK = "dark"
 DEFAULT_AUTO_LIGHT = "light"
@@ -69,6 +75,8 @@ def load_settings(path: Path) -> dict[str, Any]:
         "auto": bool(raw.get("auto", False)),
         "auto_dark": pick("auto_dark", DARK_THEMES, DEFAULT_AUTO_DARK),
         "auto_light": pick("auto_light", LIGHT_THEMES, DEFAULT_AUTO_LIGHT),
+        "interview_engine": pick("interview_engine", ENGINES, "free"),
+        "claude_model": pick("claude_model", CLAUDE_MODELS, "sonnet"),
     }
 
 
@@ -88,6 +96,8 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> tuple[bool, str]:
         ("theme", THEMES),
         ("auto_dark", DARK_THEMES),
         ("auto_light", LIGHT_THEMES),
+        ("interview_engine", ENGINES),
+        ("claude_model", CLAUDE_MODELS),
     )
     for key, allowed in fields:
         value = incoming.get(key)

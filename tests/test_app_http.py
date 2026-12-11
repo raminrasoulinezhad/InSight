@@ -556,7 +556,81 @@ class TestInterviews:
         interviews.save_extraction(entry, tmp_path / "interviews.json")
 
     def test_the_list_is_empty_before_anything_is_added(self, client):
-        assert client.get("/api/interviews") == (200, {"videos": []})
+        status, body = client.get("/api/interviews")
+        assert (status, body["videos"], body["queue"]) == (200, [], [])
+
+    def test_it_says_which_engines_can_run_here(self, client, monkeypatch):
+        from insight import claude_code
+
+        monkeypatch.setattr(claude_code, "executable", lambda: "")
+        engines = client.get("/api/interviews")[1]["engines"]
+        assert engines["claude_agent"]["ok"] is False
+        assert "not installed" in engines["claude_agent"]["why"]
+
+    @pytest.fixture
+    def held(self, monkeypatch):
+        """The worker blocks until released, so a test can see the queue."""
+        import threading
+
+        from insight import app
+
+        gate, seen = threading.Event(), []
+
+        def fake(job):
+            seen.append(job["video_id"])
+            gate.wait(5)
+            with app._iv_lock:
+                app._iv_jobs[:] = [j for j in app._iv_jobs if j is not job]
+
+        monkeypatch.setattr(app, "_do_interview", fake)
+        monkeypatch.setattr(app, "_iv_jobs", [])
+        yield gate, seen
+        gate.set()
+
+    def test_links_queue_up_instead_of_being_refused(self, client, held):
+        import time
+
+        gate, seen = held
+        a = client.post("/api/interviews", {"url": "https://youtu.be/aaaaaaaaaaa"})
+        b = client.post("/api/interviews", {"url": "https://youtu.be/bbbbbbbbbbb"})
+        assert (a[0], b[0]) == (202, 202)
+        queue = client.get("/api/interviews")[1]["queue"]
+        assert [j["video_id"] for j in queue] == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+        gate.set()
+        for _ in range(100):  # both are read, one after the other
+            if not client.get("/api/interviews")[1]["queue"]:
+                break
+            time.sleep(0.02)
+        assert seen == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+
+    def test_a_link_keeps_the_engine_it_was_queued_with(self, client, held):
+        status, body = client.post(
+            "/api/interviews",
+            {"url": "https://youtu.be/aaaaaaaaaaa", "engine": "claude_agent", "model": "opus"},
+        )
+        assert status == 202
+        assert (body["job"]["engine"], body["job"]["model"]) == ("claude_agent", "opus")
+
+    def test_an_unknown_engine_is_refused(self, client, held):
+        status, _ = client.post(
+            "/api/interviews", {"url": "https://youtu.be/aaaaaaaaaaa", "engine": "gpt"}
+        )
+        assert status == 400
+
+    def test_the_same_link_twice_is_queued_once(self, client, held):
+        client.post("/api/interviews", {"url": "https://youtu.be/aaaaaaaaaaa"})
+        client.post("/api/interviews", {"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa"})
+        assert len(client.get("/api/interviews")[1]["queue"]) == 1
+
+    def test_a_failed_link_stays_until_dismissed(self, client, monkeypatch):
+        from insight import app
+
+        monkeypatch.setattr(
+            app, "_iv_jobs", [{"video_id": "ccccccccccc", "state": "failed", "message": "x"}]
+        )
+        assert client.get("/api/interviews")[1]["queue"][0]["state"] == "failed"
+        assert client.delete("/api/interviews?video=ccccccccccc")[0] == 200
+        assert client.get("/api/interviews")[1]["queue"] == []
 
     def test_a_link_that_is_not_a_youtube_video_is_refused(self, client):
         status, body = client.post("/api/interviews", {"url": "https://example.com/x"})

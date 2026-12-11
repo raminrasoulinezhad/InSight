@@ -47,13 +47,17 @@ def test_a_saved_key_wins_and_is_what_the_router_sends(tmp_path):
     row = next(item for item in status["providers"] if item["id"] == "openrouter")
     assert row["source"] == "settings"
     assert row["hint"] == "-key"
-    assert row["model"] == "openrouter/free"
+    assert row["model"] == "nvidia/nemotron-3.5-super-vl:free, openrouter/free"
     assert row["enabled"] is True
     routes = ai.active_routes(env, path)
-    assert [route.name for route in routes] == ["openrouter"]
+    assert [route.name for route in routes] == ["openrouter", "openrouter_free"]
     assert routes[0].api_key == "saved-openrouter-key"
     assert routes[0].headers == ai._OPENROUTER_HEADERS
-    assert routes[0].extra_body == '{"reasoning": {"enabled": false}}'
+    assert json.loads(routes[0].extra_body) == {
+        "reasoning": {"enabled": False},
+        # Only a model that honours JSON mode and tools may answer.
+        "provider": {"require_parameters": True},
+    }
     stored = path.read_text(encoding="utf-8")
     assert "saved-openrouter-key" in stored
     assert "saved-openrouter-key" not in json.dumps(status)

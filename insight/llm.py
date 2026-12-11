@@ -121,6 +121,7 @@ class Completion:
     input_tokens: int
     output_tokens: int
     attempts: list[Attempt] = field(default_factory=list)
+    tool_calls: list[str] = field(default_factory=list)  # "name(args)", in call order
 
 
 # ---------------------------------------------------------------------------
@@ -305,8 +306,21 @@ class LLMRouter:
         system: str | None = None,
         max_output: int = 1024,
         temperature: float = 0.2,
+        json_mode: bool = False,
+        tools: Sequence[dict[str, Any]] | None = None,
+        run_tool: Callable[[str, dict[str, Any]], str] | None = None,
+        max_tool_rounds: int = 3,
     ) -> Completion:
-        messages: list[dict[str, str]] = []
+        """One answer from the best route that gives one.
+
+        `json_mode` asks the provider to return a JSON object. `tools` (OpenAI
+        function specs) with `run_tool(name, args) -> result text` let the model
+        look things up: its calls are run and answered on the same route, up to
+        `max_tool_rounds` times, and the last round forbids further calls so the
+        loop always ends with an answer. A route that rejects either switch is
+        asked once more without both, since a plain answer beats no answer.
+        """
+        messages: list[dict[str, Any]] = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
@@ -316,42 +330,97 @@ class LLMRouter:
 
         for route in usable:
             want = min(max_output, route.max_output)
-            status, headers, raw = self._send(route, messages, want, temperature)
-            if status == 400 and route.extra_body and _reasoning_rejected(raw):
-                # Some free models refuse to turn reasoning off. Ask again
-                # without that switch, and still reject a blank answer below.
+            convo = list(messages)  # a route that fails mid-loop leaves no trace for the next
+            calls: list[str] = []
+            spent_in = spent_total = 0
+            use_json, use_tools = json_mode, bool(tools and run_tool)
+            rounds = 0
+            while True:
                 status, headers, raw = self._send(
-                    route, messages, want, temperature, include_extra=False
+                    route,
+                    convo,
+                    want,
+                    temperature,
+                    json_mode=use_json,
+                    tools=tools if use_tools else None,
+                    tool_choice="none" if use_tools and rounds >= max_tool_rounds else None,
                 )
-            if status == 200:
+                if status == 400 and route.extra_body and _reasoning_rejected(raw):
+                    # Some free models refuse to turn reasoning off. Ask again
+                    # without that switch, and still reject a blank answer below.
+                    status, headers, raw = self._send(
+                        route,
+                        convo,
+                        want,
+                        temperature,
+                        include_extra=False,
+                        json_mode=use_json,
+                        tools=tools if use_tools else None,
+                    )
+                if status in (400, 404) and rounds == 0 and (use_json or use_tools):
+                    # Not every free model takes JSON mode or tools. OpenRouter
+                    # says so with a 404 (no endpoint fits), which must not
+                    # take the route out for the run: a plain call still works.
+                    attempts.append(
+                        Attempt(route.name, "error", "retrying without JSON mode/tools")
+                    )
+                    use_json = use_tools = False
+                    continue
+                if status != 200:
+                    break
                 try:
                     data = json.loads(raw)
-                    text = (data["choices"][0]["message"].get("content") or "").strip()
+                    msg = data["choices"][0]["message"]
+                    text = (msg.get("content") or "").strip()
+                    wanted = (msg.get("tool_calls") or []) if use_tools else []
                 except Exception as e:
                     attempts.append(Attempt(route.name, "error", f"unreadable reply: {e}"))
                     self.ledger.cool_down(route.name, _COOLDOWN_SERVER)
-                    continue
+                    break
                 usage = data.get("usage") or {}
                 # Prefer the provider's own count; the estimate is only a stand-in.
                 used_in = int(usage.get("prompt_tokens") or input_tokens)
                 used_total = int(usage.get("total_tokens") or used_in + estimate_tokens(text))
                 self.ledger.record(route.name, used_in, used_total)
                 self.ledger.save()
+                spent_in += used_in
+                spent_total += used_total
+                if wanted and run_tool is not None and rounds < max_tool_rounds:
+                    rounds += 1
+                    convo.append(
+                        {"role": "assistant", "content": msg.get("content"), "tool_calls": wanted}
+                    )
+                    for call in wanted:
+                        fn = call.get("function") or {}
+                        name = str(fn.get("name") or "")
+                        try:
+                            args = json.loads(fn.get("arguments") or "{}")
+                            result = run_tool(name, args if isinstance(args, dict) else {})
+                        except Exception as e:  # a failed lookup is an answer, not a crash
+                            args, result = {}, json.dumps({"error": str(e)[:200]})
+                        calls.append(f"{name}({json.dumps(args, ensure_ascii=False)})")
+                        convo.append(
+                            {"role": "tool", "tool_call_id": call.get("id"), "content": result}
+                        )
+                    continue
                 if not text:
                     # A reasoning model can spend the whole reply budget before
                     # it writes an answer. That is a miss, not a result.
                     attempts.append(Attempt(route.name, "error", "empty reply"))
                     self.ledger.cool_down(route.name, _COOLDOWN_SERVER)
-                    continue
+                    break
                 attempts.append(Attempt(route.name, "ok"))
                 return Completion(
                     text=text,
                     route=route.name,
                     model=route.model,
-                    input_tokens=used_in,
-                    output_tokens=used_total - used_in,
+                    input_tokens=spent_in,
+                    output_tokens=spent_total - spent_in,
                     attempts=attempts,
+                    tool_calls=calls,
                 )
+            if status == 200:
+                continue  # unreadable or empty: already recorded above
 
             detail = _explain(status, raw)
             attempts.append(Attempt(route.name, "error", detail))
@@ -370,11 +439,14 @@ class LLMRouter:
     def _send(
         self,
         route: Route,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         max_output: int,
         temperature: float,
         *,
         include_extra: bool = True,
+        json_mode: bool = False,
+        tools: Sequence[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
         payload: dict[str, Any] = {
             "model": route.model,
@@ -382,6 +454,12 @@ class LLMRouter:
             "max_tokens": max_output,
             "temperature": temperature,
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        if tools:
+            payload["tools"] = list(tools)
+            if tool_choice:
+                payload["tool_choice"] = tool_choice
         if include_extra and route.extra_body:
             extra = json.loads(route.extra_body)
             if isinstance(extra, dict):
