@@ -601,3 +601,60 @@ class TestNotifyJsonIsNeverLost:
         monkeypatch.setattr(notify, "send_ntfy", send)
         assert notify.evaluate_and_notify(p, data)["sent"] == 1
         assert {a["ticker"] for a in notify.load_config(p)["alarms"]} == {"ATH", "XYZ"}
+
+
+class TestThePasswordStaysOffTheRecords:
+    """notify.json moves with the records, often into a synced folder, so the
+    email password is kept apart from it."""
+
+    def cfg(self, p, password="s3cret"):
+        cfg = notify.load_config(p)
+        cfg["email"]["password"] = password
+        cfg["email"]["to"] = "me@x.com"
+        return cfg
+
+    def test_notify_json_never_holds_the_password(self, tmp_path):
+        p = tmp_path / "notify.json"
+        notify.save_config(p, self.cfg(p))
+        assert "s3cret" not in p.read_text()
+        assert notify.load_config(p)["email"]["password"] == "s3cret"
+        assert notify.load_config(p)["email"]["to"] == "me@x.com"
+
+    def test_the_secret_file_is_readable_only_by_this_user(self, tmp_path):
+        import os
+        import sys
+
+        p = tmp_path / "notify.json"
+        notify.save_config(p, self.cfg(p))
+        if sys.platform != "win32":
+            assert os.stat(notify.secret_file(p)).st_mode & 0o077 == 0
+
+    def test_a_synced_records_folder_keeps_the_password_on_this_machine(
+        self, tmp_path, monkeypatch
+    ):
+        from insight import paths
+
+        synced, local = tmp_path / "MEGA", tmp_path / "local"
+        synced.mkdir()
+        local.mkdir()
+        monkeypatch.setattr(paths, "app_dir", lambda: synced)
+        monkeypatch.setattr(paths, "local_dir", lambda: local)
+        p = synced / "notify.json"
+        notify.save_config(p, self.cfg(p))
+        assert notify.secret_file(p) == local / "notify-secrets.json"
+        assert not any("s3cret" in f.read_text() for f in synced.iterdir())
+        assert notify.load_config(p)["email"]["password"] == "s3cret"
+
+    def test_an_old_file_has_its_password_moved_out(self, tmp_path):
+        p = tmp_path / "notify.json"
+        p.write_text(json.dumps({"email": {"password": "old", "to": "a@b.c"}, "alarms": []}))
+        assert notify.move_password_out(p) is True
+        assert "old" not in p.read_text()
+        assert notify.load_config(p)["email"]["password"] == "old"
+        assert notify.move_password_out(p) is False  # nothing left to move
+
+    def test_clearing_the_password_clears_the_secret_too(self, tmp_path):
+        p = tmp_path / "notify.json"
+        notify.save_config(p, self.cfg(p))
+        notify.save_config(p, self.cfg(p, password=""))
+        assert notify.load_config(p)["email"]["password"] == ""

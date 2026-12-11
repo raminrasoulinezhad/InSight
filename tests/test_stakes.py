@@ -7,9 +7,11 @@
 """13F holders: parsing, the one-filer rule, and quarter-end changes."""
 
 import json
-from datetime import date
+from datetime import date, timedelta
 
-from insight import notify
+import pytest
+
+from insight import notify, stakes
 from insight.stakes import (
     attach_listings,
     collect_hits,
@@ -291,3 +293,122 @@ def test_a_few_early_filers_do_not_shrink_the_directory():
     period, filers = filers_for_latest_quarter(hits)
     assert period == "2026-09-30"
     assert len(filers) == 5
+
+
+# ---- the arithmetic and parsing behind a 13F alert -----------------------------
+
+
+def _report(period, *positions):
+    return {
+        "period": period,
+        "positions": [
+            {"cusip": c, "shares": s, "issuer_name": n, "ticker": t, "exchange": "TSE"}
+            for c, s, n, t in positions
+        ],
+    }
+
+
+class TestPositionChanges:
+    def test_a_new_holding_and_a_sold_out_one_are_both_said(self):
+        old = _report("2026-06-30", ("A1", 100, "Alpha Gold", "AG"), ("B2", 50, "Beta", ""))
+        new = _report("2026-09-30", ("A1", 100, "Alpha Gold", "AG"), ("C3", 7, "Gamma", "GM"))
+        lines = stakes.position_changes(old, new)
+        assert lines == [
+            "Beta: no longer reported at quarter-end 2026-09-30 (was 50 shares). "
+            "This is a 13F holding, not a trade.",
+            "Gamma (TSE:GM): 7 shares at quarter-end 2026-09-30, a new reported holding. "
+            "This is a 13F holding, not a trade.",
+        ]
+
+    def test_an_unchanged_count_says_nothing(self):
+        same = _report("2026-06-30", ("A1", 100, "Alpha", "AG"))
+        assert stakes.position_changes(same, {**same, "period": "2026-09-30"}) == []
+
+    def test_large_counts_are_grouped_for_reading(self):
+        old = _report("2026-06-30", ("A1", 1_000_000, "Alpha", "AG"))
+        new = _report("2026-09-30", ("A1", 1_250_000, "Alpha", "AG"))
+        assert "1,250,000 shares" in stakes.position_changes(old, new)[0]
+        assert "was 1,000,000" in stakes.position_changes(old, new)[0]
+
+    def test_rows_without_a_cusip_are_ignored(self):
+        old = _report("2026-06-30", ("", 100, "No id", ""))
+        new = _report("2026-09-30", ("", 900, "No id", ""))
+        assert stakes.position_changes(old, new) == []
+
+
+class TestFilingRows:
+    def test_parallel_columns_become_rows(self):
+        rows = stakes.filing_rows(
+            {
+                "filings": {
+                    "recent": {
+                        "form": ["13F-HR", "4"],
+                        "filingDate": ["2026-11-14", "2026-11-01"],
+                        "reportDate": ["2026-09-30", ""],
+                        "accessionNumber": ["0001-26-1", "0001-26-2"],
+                    }
+                }
+            }
+        )
+        assert rows[0] == {
+            "form": "13F-HR",
+            "filed": "2026-11-14",
+            "period": "2026-09-30",
+            "accession": "0001-26-1",
+        }
+
+    def test_a_short_column_leaves_blanks_rather_than_failing(self):
+        rows = stakes.filing_rows({"filings": {"recent": {"form": ["13F-HR", "13F-HR"]}}})
+        assert [r["filed"] for r in rows] == ["", ""]
+
+    def test_a_page_without_filings_is_empty(self):
+        assert stakes.filing_rows({}) == []
+        assert stakes.filing_rows({"filings": {"recent": "nope"}}) == []
+
+
+class TestDateRanges:
+    def test_the_window_is_the_last_120_days(self):
+        assert stakes.filing_window(date(2026, 12, 10)) == ("2026-08-12", "2026-12-10")
+
+    def test_halves_cover_the_range_without_overlap(self):
+        (a, b), (c, d) = stakes.split_range("2026-01-01", "2026-01-31")
+        assert (a, d) == ("2026-01-01", "2026-01-31")
+        assert date.fromisoformat(c) - date.fromisoformat(b) == timedelta(days=1)
+
+    def test_a_range_too_short_to_halve_is_not_split(self):
+        assert stakes.split_range("2026-01-01", "2026-01-02") is None
+
+
+class TestSearchRows:
+    def test_a_row_drops_the_cik_suffix_and_leading_zeros(self):
+        row = stakes.parse_search_hit(
+            {
+                "_source": {
+                    "ciks": ["0001067983"],
+                    "display_names": ["BERKSHIRE HATHAWAY INC  (CIK 0001067983)"],
+                    "period_ending": "2026-09-30",
+                    "file_date": "2026-11-14",
+                    "form": "13F-HR",
+                }
+            }
+        )
+        assert row == {
+            "cik": 1067983,
+            "name": "BERKSHIRE HATHAWAY INC",
+            "period": "2026-09-30",
+            "filed": "2026-11-14",
+            "form": "13F-HR",
+        }
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            {},
+            {"ciks": []},
+            {"ciks": ["abc"], "display_names": ["X"]},
+            {"ciks": ["0000000000"], "display_names": ["X"]},
+            {"ciks": ["123"], "display_names": []},
+        ],
+    )
+    def test_a_row_missing_its_filer_is_skipped(self, source):
+        assert stakes.parse_search_hit({"_source": source}) is None

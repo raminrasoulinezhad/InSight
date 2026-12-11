@@ -231,7 +231,6 @@ class TestTheClient:
 
 class FakeClient:
     def __init__(self, filings=None, listing=(1164727, "NYSE", "NEWMONT Corp /DE/")):
-        self.requests = 0
         self._filings = filings or [("2026-10-01", "acc-1", "f4.xml")]
         self._listing = listing
 

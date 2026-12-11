@@ -19,9 +19,9 @@ into neutral prose destroys the only thing an interview offers over a filing. So
 the prompt asks for the speaker's stance and voice, in their words where it
 matters.
 
-**Nothing is written into the app.** This stage produces a `.txt` report and
-stops, on purpose: the extraction has to be read by a human and judged before
-anything of this shape is allowed near the notes a user relies on.
+**Nothing is written without a click.** The app shows what was found, and a
+company's notes change only when the user adds the bullets. The command line
+(`python -m insight.interviews URL`) writes a report and nothing else.
 """
 
 from __future__ import annotations

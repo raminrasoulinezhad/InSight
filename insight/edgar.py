@@ -373,14 +373,12 @@ class EdgarClient:
         self._limiter = limiter
         self._listings_lock = threading.Lock()
         self._listings_cache: dict[str, tuple[int, str, str]] | None = None
-        self.requests = 0  # for reporting how much a run cost
 
     def get(self, url: str) -> bytes:
         """GET with the declared User-Agent. Backs off and retries when the SEC
         says slow down (429) or is briefly unwell (5xx); anything else raises."""
         for attempt in range(4):
             self._limiter.wait()
-            self.requests += 1
             req = urllib.request.Request(url, headers={"User-Agent": self._ua})
             try:
                 return self._open(req, 30.0)

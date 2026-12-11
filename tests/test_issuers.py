@@ -7,7 +7,9 @@
 """Watchlist add/remove + helpers (insight.issuers)."""
 
 import json
+from typing import ClassVar
 
+from insight import issuers
 from insight.issuers import (
     add_to_watchlist,
     candidate_key,
@@ -99,3 +101,61 @@ class TestRemoveFromWatchlist:
         cfg = make_config(tmp_path, [])
         removed, _ = remove_from_watchlist(cfg, "", "")
         assert removed is False
+
+
+class TestSearchRanking:
+    """The ranking and de-duplication behind every name lookup: Canada first,
+    then the preferred exchange, and one row per issuer per country."""
+
+    RAW: ClassVar[list[dict[str, str]]] = [
+        {"symbol": "ABC", "exchange": "NYSE", "description": "Alpha Corp", "country": "US"},
+        {
+            "symbol": "ABC",
+            "exchange": "TSXV",
+            "description": "<em>Alpha</em> Corp",
+            "country": "CA",
+        },
+        {"symbol": "ABC", "exchange": "TSX", "description": "Alpha Corp", "country": "CA"},
+        {"symbol": "ABC", "exchange": "TSX", "description": "Alpha Corp", "country": "CA"},
+        {"symbol": "ZZ", "exchange": "", "description": "No Exchange", "country": "CA"},
+        {"symbol": "BET", "exchange": "CSE", "description": "Beta &amp; Co", "country": "CA"},
+    ]
+
+    def search(self, monkeypatch, **kw):
+        import io
+        import json
+
+        seen = {}
+
+        def fake_urlopen(req, timeout=0):
+            seen["url"] = req.full_url
+            return io.BytesIO(json.dumps(self.RAW).encode())
+
+        monkeypatch.setattr(issuers.urllib.request, "urlopen", fake_urlopen)
+        return issuers.search_issuers("alpha", **kw), seen
+
+    def test_canada_comes_first_and_a_dual_listing_collapses_to_its_best_exchange(
+        self, monkeypatch
+    ):
+        out, _ = self.search(monkeypatch)
+        assert [(c["exchange"], c["ticker"]) for c in out] == [
+            ("TSE", "ABC"),  # TSX beats TSXV for the same Canadian issuer
+            ("CSE", "BET"),
+            ("NYSE", "ABC"),  # a US listing of the same name is its own row
+        ]
+
+    def test_markup_in_names_is_removed(self, monkeypatch):
+        out, _ = self.search(monkeypatch)
+        assert "Beta & Co" in [c["legal_name"] for c in out]
+        assert all("<" not in c["legal_name"] for c in out)
+
+    def test_the_limit_is_kept(self, monkeypatch):
+        out, _ = self.search(monkeypatch, limit=1)
+        assert len(out) == 1
+
+    def test_an_empty_name_asks_nothing(self, monkeypatch):
+        def boom(*a, **k):
+            raise AssertionError("no request for an empty name")
+
+        monkeypatch.setattr(issuers.urllib.request, "urlopen", boom)
+        assert issuers.search_issuers("  ") == []

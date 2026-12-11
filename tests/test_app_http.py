@@ -387,11 +387,35 @@ class TestRefresh:
                 app._refresh.update(running=False)
 
 
+def _headers(client: Client, path: str):
+    with urllib.request.urlopen(client.base + path, timeout=10) as r:
+        return r.headers
+
+
 class TestSediPage:
     def test_missing_page_explains_itself(self, client: Client):
         status, body = client.get("/api/sedi-page?exchange=TSE&ticker=ABC")
         assert status == 404
         assert b"No saved SEDI page" in body
+
+    def test_a_saved_page_cannot_run_scripts_as_this_app(self, client: Client, tmp_path):
+        # It is sedi.ca's HTML served from this origin: unsandboxed, a script
+        # in it could call the API like the app itself.
+        pages = tmp_path / "sedi-pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        (pages / "TSE_ABC.html").write_text("<html><head></head><script>x()</script></html>")
+        assert (
+            _headers(client, "/api/sedi-page?exchange=TSE&ticker=ABC")["Content-Security-Policy"]
+            == "sandbox"
+        )
+
+
+class TestResponseHeaders:
+    def test_no_other_site_may_frame_the_app(self, client: Client):
+        h = _headers(client, "/")
+        assert h["X-Frame-Options"] == "DENY"
+        assert h["X-Content-Type-Options"] == "nosniff"
+        assert "Content-Security-Policy" not in h  # the app's own page runs its scripts
 
 
 class TestSediRefreshWiring:
@@ -616,6 +640,14 @@ class TestInterviews:
             "/api/interviews", {"url": "https://youtu.be/aaaaaaaaaaa", "engine": "gpt"}
         )
         assert status == 400
+
+    def test_a_link_is_stored_rebuilt_from_its_id(self, client, held):
+        # The pasted text only has to contain an id; as given it could be a
+        # javascript: link that the card would render.
+        evil = "javascript:fetch('/api/x')//?v=aaaaaaaaaaa"
+        status, body = client.post("/api/interviews", {"url": evil})
+        assert status == 202
+        assert body["job"]["url"] == "https://www.youtube.com/watch?v=aaaaaaaaaaa"
 
     def test_the_same_link_twice_is_queued_once(self, client, held):
         client.post("/api/interviews", {"url": "https://youtu.be/aaaaaaaaaaa"})

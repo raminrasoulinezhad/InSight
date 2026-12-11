@@ -55,3 +55,9 @@ test("an engine that cannot run here says what fixes it", () => {
   assert.equal(engineHint("free", engines), "");
   assert.equal(engineHint("claude", undefined), "");
 });
+
+test("a card's video link is rebuilt from the id, never the pasted text", () => {
+  const { watchUrl } = loadUi().ctx;
+  assert.equal(watchUrl("abcdefghijk"), "https://www.youtube.com/watch?v=abcdefghijk");
+  assert.ok(watchUrl("javascript:alert(1)").startsWith("https://www.youtube.com/watch?v="));
+});

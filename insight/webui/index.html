@@ -1892,6 +1892,12 @@ function ivActive(jobs){
   return (jobs || []).some(j => j.state === "queued" || j.state === "running");
 }
 
+// A card's video link, rebuilt from the id rather than the pasted text, which
+// only had to contain an id and so could have been a javascript: link.
+function watchUrl(videoId){
+  return "https://www.youtube.com/watch?v=" + encodeURIComponent(String(videoId || ""));
+}
+
 // What read this card: the engine for a Claude Code run, the model otherwise.
 function cardEngine(v){
   if (v.route === "claude-code") return engineLabel("claude", v.model);
@@ -1908,7 +1914,7 @@ function interviewCard(v){
         <div class="iv-speaker">${esc(v.speaker || "Unattributed")}</div>
         <div class="iv-meta">${esc(v.title || v.video_id)}</div>
         <div class="iv-meta">
-          <a href="${esc(v.url)}" target="_blank" rel="noopener">watch ↗</a>
+          <a href="${esc(watchUrl(v.video_id))}" target="_blank" rel="noopener">watch ↗</a>
           · ${esc(v.published || (v.fetched || "").slice(0, 10))} · ${esc(cardEngine(v))}
         </div>
       </div>

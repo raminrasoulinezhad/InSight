@@ -34,7 +34,7 @@ transient outage retries on the next scrape.
 
 Every notification generated is stamped with a monotonic index (`#N`, shown in the
 message) and appended to an append-only JSONL log beside notify.json (see
-paths.notify_log_file()). The log records the index, timestamp, target and the
+notifications.log, beside notify.json). The log records the index, timestamp, target and the
 per-channel delivery outcome so any alert — delivered or failed — can be traced
 back later for debugging / issue reports.
 """
@@ -93,6 +93,28 @@ _MASK = "••••••••"  # returned to the UI instead of the real SMT
 _CFG_LOCK = threading.RLock()
 
 
+_SECRET_NAME = "notify-secrets.json"
+
+
+def secret_file(path: Path) -> Path:
+    """Where the email password is kept, apart from notify.json.
+
+    Beside it, except when notify.json is in a records folder the user picked,
+    which is often a synced one: then on this machine only, like the AI keys.
+    notify.json itself moves with the records; a password must not ride along
+    to a cloud folder (and its version history).
+    """
+    from . import paths
+
+    try:
+        here = path.parent.resolve()
+        if here == paths.app_dir().resolve() and here != paths.local_dir().resolve():
+            return paths.local_dir() / _SECRET_NAME
+    except OSError:
+        pass
+    return path.with_name(_SECRET_NAME)
+
+
 def load_config(path: Path) -> dict[str, Any]:
     """The alarms and channels. A file that does not parse (a sync conflict) is
     moved aside, not read as empty: the next save would otherwise write "no
@@ -101,25 +123,57 @@ def load_config(path: Path) -> dict[str, Any]:
     stored: dict[str, Any] = raw if isinstance(raw, dict) else {}
     # Build fresh containers (never alias _DEFAULT's dict/list) and shallow-merge
     # the settings sections so newly-added default keys appear for old files.
+    email = {**_DEFAULT["email"], **(stored.get("email") or {})}
+    secret = read_json(secret_file(path))
+    if isinstance(secret, dict) and "email_password" in secret:
+        email["password"] = str(secret["email_password"] or "")
+    # else: a notify.json from before the split, still holding its password
     return {
-        "email": {**_DEFAULT["email"], **(stored.get("email") or {})},
+        "email": email,
         "ntfy": {**_DEFAULT["ntfy"], **(stored.get("ntfy") or {})},
         "alarms": list(stored.get("alarms") or []),
     }
 
 
-def save_config(path: Path, cfg: dict[str, Any]) -> None:
-    """Atomically replace notify.json (unique temp in the same folder, then rename),
-    so a reader never sees half a file."""
+def _replace(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically replace a JSON file (unique temp in the same folder, then
+    rename), so a reader never sees half a file. mkstemp creates it 0600, and
+    the rename keeps that: only this user can read it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh, indent=2)
+            json.dump(payload, fh, indent=2)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def save_config(path: Path, cfg: dict[str, Any]) -> None:
+    """Write notify.json without the email password, and the password to
+    `secret_file` (first, so a crash between the two never loses it)."""
+    email = dict(cfg.get("email") or {})
+    password = str(email.pop("password", "") or "")
+    secret = secret_file(path)
+    if password or secret.exists():
+        _replace(secret, {"email_password": password})
+    _replace(path, {**cfg, "email": email})
+
+
+def move_password_out(path: Path) -> bool:
+    """Take a password still stored in notify.json out of it. True if one was.
+
+    Run at startup, so an install from before the split stops keeping the
+    password in its (possibly synced) records folder.
+    """
+    raw = read_json(path)
+    email = raw.get("email") if isinstance(raw, dict) else None
+    if not (isinstance(email, dict) and email.get("password")):
+        return False
+    with _CFG_LOCK:
+        save_config(path, load_config(path))
+    return True
 
 
 # ---- notification log ---------------------------------------------------------

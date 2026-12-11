@@ -190,6 +190,11 @@ reload, Python edits need an app restart.
   cheapest, and falls through on refusal. A 429 is a cooldown; a 402/404 disables
   that route for the run. Spend is tracked on disk so a daily budget survives a
   restart. Adding a provider is a config block, not code.
+- **Secrets stay on this machine, records may travel.** AI keys (`ai.json`) and
+  the email password (`notify-secrets.json`, split out of `notify.json`, which
+  moves with the records into a possibly synced folder) live in the per-OS
+  folder, written 0600. A password left in an old `notify.json` is moved out at
+  startup (`notify.move_password_out`).
 - **A SEDI company name only gets a ticker when the names match.** SEDI reports
   legal names; `resolve_tickers` looks each up and takes a Canadian listing only
   if `same_listing_name` agrees. Taking the first fuzzy hit filed Tourmaline's

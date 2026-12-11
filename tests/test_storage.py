@@ -235,3 +235,58 @@ def test_a_missing_chosen_folder_is_not_created(home: Path) -> None:
     assert not paths.config_file().exists()
     assert paths.chrome_profile_dir() == paths.local_dir() / "chrome-profile"
     assert paths.chrome_profile_dir().is_dir()
+
+
+def _fail_copying_into(dest: Path, monkeypatch) -> None:
+    """Fail the second file written into `dest`, after the backup is done."""
+    real = storage._place_file
+    calls = {"n": 0}
+
+    def boom(src: Path, target: Path) -> None:
+        if dest in target.parents:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError(errno.ENOSPC, "No space left on device")
+        real(src, target)
+
+    monkeypatch.setattr(storage, "_place_file", boom)
+
+
+def test_choosing_another_folder_cleans_only_its_own_partial_copy(home: Path, monkeypatch) -> None:
+    root = _seed()
+    first = _mega(home)
+    _fail_copying_into(first, monkeypatch)
+    with pytest.raises(storage.StorageError):
+        storage.relocate(first)
+    assert (first / storage.MARKER).is_file()  # a partial copy, marked as ours
+
+    monkeypatch.undo()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(sys, "platform", "linux")
+    second = home / "Dropbox"
+    storage.relocate(second)
+
+    assert paths.app_dir() == second.resolve()
+    assert (second / "notes.json").read_text(encoding="utf-8") == "secret-note"
+    # Its partial copy is gone, marker and all.
+    assert not first.exists() or not any(first.iterdir())
+    assert not (root / "notes.json").exists()
+
+
+def test_abandoning_never_deletes_a_folder_marked_by_someone_else(home: Path, monkeypatch) -> None:
+    _seed()
+    first = _mega(home)
+    _fail_copying_into(first, monkeypatch)
+    with pytest.raises(storage.StorageError):
+        storage.relocate(first)
+    # Another transfer has since claimed that folder: its marker is not ours.
+    (first / storage.MARKER).write_text('{"id": "someone-else"}', encoding="utf-8")
+    (first / "theirs.txt").write_text("keep me", encoding="utf-8")
+
+    monkeypatch.undo()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(sys, "platform", "linux")
+    storage.relocate(home / "Dropbox")
+
+    assert (first / "theirs.txt").read_text(encoding="utf-8") == "keep me"
+    assert (first / storage.MARKER).is_file()
