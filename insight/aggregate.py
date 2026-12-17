@@ -22,7 +22,6 @@ this structure.
 from __future__ import annotations
 
 import calendar
-import json
 import os
 import re
 import statistics
@@ -33,7 +32,8 @@ from glob import glob
 from pathlib import Path
 from typing import Any
 
-from . import store
+from . import paths, store
+from .issuers import load_watchlist
 from .models import price_is_share_count
 
 # ---- access cache -------------------------------------------------------------
@@ -609,13 +609,8 @@ def _delisted_keys(config_path: Path) -> set[str]:
     Lives next to the watchlist (app_dir/delisted.json). These are filtered out
     of both views so acquired/delisted names stop showing stale activity; the
     underlying snapshots are left intact (the flag is reversible)."""
-    p = config_path.parent / "delisted.json"
-    if not p.exists():
-        return set()
-    try:
-        return {str(k).upper() for k in json.loads(p.read_text())}
-    except (ValueError, OSError):
-        return set()
+    raw = paths.read_json(config_path.parent / "delisted.json")
+    return {str(k).upper() for k in raw} if isinstance(raw, list | dict) else set()
 
 
 def _load_records(
@@ -631,7 +626,7 @@ def _load_records(
     """
     watchlist = []
     if config_path.exists():
-        cfg = json.loads(config_path.read_text())
+        cfg = load_watchlist(config_path)
         watchlist = [
             c for c in cfg.get("companies", []) if not str(c.get("name", "")).startswith("_")
         ]

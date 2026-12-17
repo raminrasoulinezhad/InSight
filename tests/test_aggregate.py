@@ -385,3 +385,9 @@ def test_a_sedi_buy_relabelled_as_a_plan_purchase_is_shown_once():
     new = {**base, "transaction_type": "Acquisition or disposition under a purchase/ownership plan"}
     other_day = {**old, "transaction_date": "2026-10-01"}
     assert drop_relabelled_sedi_rows([old, new, other_day]) == [new, other_day]
+
+
+def test_a_damaged_delisted_file_is_moved_aside(tmp_path):
+    (tmp_path / "delisted.json").write_text('["TSE:ABC", ', encoding="utf-8")
+    assert aggregate._delisted_keys(tmp_path / "companies.json") == set()
+    assert len(list(tmp_path.glob("delisted.json.unreadable-*"))) == 1

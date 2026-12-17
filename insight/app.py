@@ -47,7 +47,7 @@ from typing import Any
 
 from . import ai, autostart, interviews, notes, notify, paths, profiles, settings, storage
 from .aggregate import load_insiders_view, load_view
-from .issuers import add_to_watchlist, remove_from_watchlist, search_issuers
+from .issuers import add_to_watchlist, load_watchlist, remove_from_watchlist, search_issuers
 
 # The UI lives inside the package (importlib.resources) so it is available when
 # installed globally with the source repo deleted.
@@ -395,9 +395,7 @@ _FRESH_HOURS = 1.0
 
 def _watchlist_targets() -> list[dict[str, Any]]:
     return [
-        c
-        for c in json.loads(CONFIG.read_text())["companies"]
-        if not str(c.get("name", "")).startswith("_")
+        c for c in load_watchlist(CONFIG)["companies"] if not str(c.get("name", "")).startswith("_")
     ]
 
 

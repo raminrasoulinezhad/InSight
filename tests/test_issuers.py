@@ -181,3 +181,16 @@ def test_adds_at_the_same_time_all_land_and_leave_no_temp_files(tmp_path):
         t.join()
     assert len(json.loads(cfg.read_text())["companies"]) == 20
     assert [p.name for p in tmp_path.iterdir()] == ["companies.json"]
+
+
+def test_a_damaged_watchlist_raises_and_stays_put(tmp_path):
+    # Moved aside, the next start would seed the sample list in its place.
+    cfg = tmp_path / "companies.json"
+    cfg.write_text('{"companies": [', encoding="utf-8")
+    try:
+        add_to_watchlist(cfg, {"name": "X", "exchange": "TSE", "ticker": "X"})
+    except ValueError as e:
+        assert "companies.json" in str(e)
+    else:
+        raise AssertionError("a damaged watchlist was saved over")
+    assert cfg.read_text(encoding="utf-8") == '{"companies": ['
