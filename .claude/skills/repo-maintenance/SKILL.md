@@ -61,29 +61,35 @@ uv run mypy insight
 node --test tests/webui/*.test.mjs 2>&1 | grep -E '^ℹ (tests|pass|fail)'
 ```
 
-Then the test suite, **isolated**: user folders pointed at empty temp
-folders, and no network but localhost (the e2e tests serve on 127.0.0.1).
-Leave `XDG_CACHE_HOME` alone: InSight doesn't read it, and Playwright finds
-its browsers there (redirecting it silently skips the e2e tests):
+Then the test suite, with no network but localhost (the e2e tests serve on
+127.0.0.1), watching that the user's real folders do not change. Only names
+and counts are printed; nothing in them is read:
 
 ```bash
-t=$(mktemp -d); mkdir -p $t/data $t/config
-env -u LOCALAPPDATA -u APPDATA XDG_DATA_HOME=$t/data XDG_CONFIG_HOME=$t/config \
-  timeout 600 uv run --no-sync --with pytest-socket python -m pytest -q -p no:cacheprovider \
+m=$(mktemp); dirs=$(uv run --no-sync python -c 'from insight import paths; print(paths.app_dir(), paths.local_dir())')
+timeout 600 uv run --no-sync --with pytest-socket python -m pytest -q -p no:cacheprovider \
   --disable-socket --allow-hosts=127.0.0.1,localhost,::1 \
   --durations=10 --cov=insight --cov-report=term:skip-covered
-find $t -type f | sed "s#$t#<tmp>#"; rm -rf $t
+for d in $dirs; do echo "changed in a user folder: $(find "$d" -newer $m -type f 2>/dev/null | wc -l)"; done
+rm -f $m; ls -d /tmp/insight-tests-* 2>/dev/null   # the guard's folder; must be gone
 ```
 
-Tests write only under pytest's own `tmp_path`, so **every file `find` lists
-is a leak**: some test wrote where a user's data lives. Likewise a test that
-fails here but passes in a plain `uv run pytest` depends on this machine. Both
-are T1. A common cause: `monkeypatch.undo()` also undoes a fixture's
-`delenv`/`setattr`, so the code under test sees the real environment again.
+`tests/conftest.py` points the data and config folders (`XDG_*`,
+`LOCALAPPDATA`, `APPDATA`) at a throwaway folder before any test imports
+insight, and deletes it when the run ends. So any count above zero is a leak:
+a test got around that guard. Close the app first (`insight` and the daily
+timer write there too), or a count can be theirs. Known ways around the
+guard: `monkeypatch.undo()` (it undoes fixtures as well as the test's own
+patches), a test that sets `XDG_*` or `HOME` itself, and macOS, where the
+folders follow `Path.home()`. Hunt with
+`grep -nE 'monkeypatch\.undo|XDG_|LOCALAPPDATA|setenv\("HOME' tests/*.py`.
+A test that fails here but passes when run alone depends on the order or on
+this machine. Both are T1. Leave `XDG_CACHE_HOME` alone: Playwright finds its
+browsers there, and redirecting it silently skips the e2e tests.
 
-Record HEAD, each gate, pytest and Node test counts, and the skipped count
-(more than zero usually means Playwright's browsers were not found) (pytest runs the Node suite
-as one test), coverage, the ten slowest tests and any warnings. A red gate is
+Record HEAD, each gate, pytest and Node test counts (pytest runs the Node
+suite as one test), the skipped count (above zero usually means Playwright's
+browsers were not found), coverage, the ten slowest tests and any warnings. A red gate is
 T1: finish the read-only audit, then fix it first.
 
 ## 2. Audit (read-only)
@@ -164,8 +170,14 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
   `for x in $(git ls-files '*.py' '*.sh' '*.mjs'); do grep -q SPDX $x || echo $x; done`.
 
 ### D. Tests
-- Step 1's isolated run is this lane's main check: a leak or an
-  isolation-only failure is T1, never "flaky".
+- Step 1's watched test run is this lane's main check: a leak or an
+  isolation-only failure is T1, never "flaky". Note every leaked file, not
+  just the loudest: one leak can hide another.
+- Import-time side effects: a module-level call that creates a file (for
+  example `CONFIG = paths.config_file()` in `app.py` seeds a watchlist) runs
+  before any fixture. Find them with
+  `grep -nE '^[A-Z_]+ = paths\.' insight/*.py`; the conftest guard is what
+  keeps them harmless, so never remove it.
 - Alert tests date trades relative to today (`days_ago()` or an equivalent); a
   fixed date silently disables them once it passes `ALERT_HORIZON_DAYS`.
 - Coverage gaps that matter: notify, store, storage, stakes, sedi and edgar
@@ -220,12 +232,19 @@ asked for a clean-up, show the list and go on with the fix-now items.
 - One theme per commit ("make the watchlist save atomic", "docs match the code").
 - After each fix run the tests nearest it plus `ruff check` and `mypy`; before
   each commit, all of step 1. Red means undo that fix, not patch around it.
+  Read each gate's last line: "Found 1 error" is red even when the next
+  command passes. Docstring and comment edits count; E501 is the usual one.
+- Prove a new test: it must fail without the fix (`git stash push <file>`,
+  run it, `git stash pop`) and pass with it, three runs in a row if it
+  involves threads.
 - A fix to a house rule gets a test that fails without it.
 - A deletion is preceded by the grep (lane B's string places included) that
   shows no use. A test may be deleted only as dead or duplicate.
 - Stage explicit paths. New `.py` files get their licence header from the
   pre-commit hook, which aborts that commit: re-add and commit again. Never
-  `--amend` to retry; HEAD is still the previous, maybe pushed, commit.
+  `--amend` to retry; HEAD is still the previous, maybe pushed, commit. When
+  a hook fails, the files stay staged: fix, `git add` the same paths, and
+  commit again with the same message.
 - Commit message: what changed and why, plain sentences, then the attribution
   line the session gives you.
 
@@ -238,8 +257,8 @@ asked for a clean-up, show the list and go on with the fix-now items.
 
 ## 5. Finish
 
-1. All of step 1 again; compare. Coverage must not drop, the isolated run must
-   list no files, and test counts drop only by tests removed as dead.
+1. All of step 1 again; compare. Coverage must not drop, no user folder may
+   change, and test counts drop only by tests removed as dead.
 2. Outgoing scan over `git diff origin/main..HEAD` and
    `git log origin/main..HEAD --format=%B`: lane A's secret loop and home-path
    grep, and no `*.local.md` in `git diff --name-only origin/main..HEAD`.
@@ -249,5 +268,5 @@ asked for a clean-up, show the list and go on with the fix-now items.
 
 ## Stop when
 - every fix-now finding is fixed or undone,
-- the gates, the isolated run and CI are green, and
+- the gates, the watched test run and CI are green, and
 - every remaining finding is written down for the owner.
