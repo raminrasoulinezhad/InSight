@@ -94,3 +94,32 @@ def save_note(path: Path, exchange: str, ticker: str, text: str) -> tuple[bool, 
             notes.pop(key, None)
         _write_notes(path, notes)
     return True, "Saved." if body else "Note cleared."
+
+
+MAX_NICKNAME_CHARS = 100
+
+
+def nickname_key(name: str) -> str:
+    """An insider's filed name, compared without case or doubled spaces."""
+    return " ".join((name or "").split()).upper()
+
+
+def save_nickname(path: Path, name: str, nickname: str) -> tuple[bool, str]:
+    """Set (or, blank, clear) the name the user knows an insider by.
+
+    Stored in its own file through the same lock and atomic write as notes:
+    the insider's filed name stays the key everywhere, the nickname is only shown.
+    """
+    key, nick = nickname_key(name), " ".join((nickname or "").split())
+    if not key:
+        return False, "A nickname needs an insider."
+    if len(nick) > MAX_NICKNAME_CHARS:
+        return False, f"Nickname is too long ({len(nick)} chars; limit {MAX_NICKNAME_CHARS})."
+    with _WRITE_LOCK:
+        names = load_notes(path)
+        if nick:
+            names[key] = nick
+        else:
+            names.pop(key, None)
+        _write_notes(path, names)
+    return True, "Saved." if nick else "Nickname cleared."

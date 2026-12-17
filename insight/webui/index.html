@@ -364,6 +364,25 @@
     border-radius:7px; padding:4px 12px; font-size:12px; cursor:pointer; }
   .note-actions .note-save { border-color:var(--accent); color:var(--accent); }
   .note-actions button:hover { border-color:var(--accent); }
+  .aka { color:var(--muted); font-weight:400; font-size:.9em; }
+  .note-tidy { margin-top:6px; background:transparent; color:var(--muted); border:1px solid var(--line);
+    border-radius:6px; padding:2px 8px; font-size:12px; cursor:pointer; }
+  .note-tidy:hover { border-color:var(--accent); color:var(--accent); }
+  /* the tidy dialog: a note drawn as a diff */
+  .tidy-pane { padding:14px 18px; overflow-y:auto; }
+  .tidy-diff { list-style:none; margin:10px 0; padding:0; font-size:13px; line-height:1.5;
+    border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .tidy-row { display:flex; gap:8px; padding:3px 10px; border-left:3px solid transparent; }
+  .tidy-row.drop { background:var(--panel2); border-left-color:var(--sell); }
+  .tidy-row.drop.on .tidy-text > span:first-of-type { text-decoration:line-through; color:var(--muted); }
+  .tidy-n { flex:0 0 2.5em; text-align:right; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .tidy-mark { flex:0 0 1em; color:var(--sell); font-weight:700; }
+  .tidy-text { flex:1 1 auto; min-width:0; }
+  label.tidy-text { cursor:pointer; }
+  .tidy-why { display:block; color:var(--muted); font-size:11px; }
+  #tidy-apply { background:var(--panel2); color:var(--accent); border:1px solid var(--accent);
+    border-radius:6px; padding:4px 12px; font-size:13px; cursor:pointer; }
+  #tidy-apply:disabled { color:var(--muted); border-color:var(--line); cursor:default; }
   /* alarms / settings */
   .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px;
     padding:16px 18px; margin-bottom:20px; max-width:620px; }
@@ -659,6 +678,21 @@
   </div>
 </div>
 
+<div class="modal hidden" id="tidy">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tidy-title">
+    <div class="modal-head">
+      <h2 id="tidy-title">Repeated points</h2>
+      <button class="modal-x" id="tidy-close" title="Close (Esc)">✕ Close</button>
+    </div>
+    <div class="tidy-pane">
+      <div id="tidy-body"></div>
+      <div class="iv-actions">
+        <button class="primary" id="tidy-apply" disabled>Remove</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal hidden" id="settings">
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal-head">
@@ -697,7 +731,7 @@ let STATE = { view:"companies", data:null, insiders:null, q:"", qnorm:"", filter
               // per-company notes: saved text, which editors are open, and any
               // unsaved draft (kept so a re-render — filter/search — never eats
               // what you were typing)
-              notes:{}, notesOpen:new Set(), noteDraft:{},
+              notes:{}, notesOpen:new Set(), noteDraft:{}, nicknames:{},
               // back-stack of previous {view,q,filter,range}, plus the kind of
               // the last step (so typing bursts collapse) and any pending jump
               nav:[], navKind:null, jump:null,
@@ -737,6 +771,42 @@ function bellBtn(type, d){
 const BULLET = "• ";
 const noteKey = (ex, tk) => `${(ex||"").toUpperCase()}:${(tk||"").toUpperCase()}`;
 
+/* ---- insider nicknames ---------------------------------------------------
+   The name the user knows an insider by ("Eric Sprott" for a numbered Ontario
+   company). Shown beside the filed name, never instead of it: the filed name
+   is what SEDI and the SEC search on, and what every link and alarm keys on. */
+const nickKey = n => (n||"").trim().replace(/\s+/g, " ").toUpperCase();
+const nickOf = n => STATE.nicknames[nickKey(n)] || "";
+const nameHtml = n => nickOf(n)
+  ? `${esc(nickOf(n))} <span class="aka">(${esc(n)})</span>` : esc(n);
+
+async function loadNicknames(){
+  try {
+    const d = await (await fetch("/api/nicknames")).json();
+    STATE.nicknames = d.nicknames || {};
+  } catch(e){ STATE.nicknames = {}; }   // optional, like notes
+}
+
+async function editNickname(name){
+  const nick = window.prompt(
+    `What do you call ${name}? Shown beside the filed name and found by search. Leave empty to remove.`,
+    nickOf(name));
+  if (nick === null) return;
+  try {
+    const r = await fetch("/api/nicknames", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({name, nickname: nick})
+    });
+    const d = await r.json();
+    if (!d.saved){ toast(d.msg || "Nickname not saved."); return; }
+    await loadNicknames();
+    // Search reads the precomputed haystacks, so they must learn the new name.
+    if (STATE.data) indexCompanies(STATE.data);
+    if (STATE.insiders) indexInsiders(STATE.insiders);
+    render();
+  } catch(e){ toast("Nickname save failed: " + e.message); }
+}
+
 async function loadNotes(){
   try {
     const d = await (await fetch("/api/notes")).json();
@@ -759,6 +829,56 @@ const stripBullet = l => l.replace(/^\s*(?:[•\-*]\s*)?/, "").trim();
 
 const noteLines = text => (text||"").split("\n").map(stripBullet).filter(Boolean);
 
+/* ---- repeated points in a note -------------------------------------------
+   Interview bullets pile up, and two interviews often make the same point.
+   A bullet's words are compared without its "[Speaker - Date]" tag, and
+   without short filler words ("the", "has", "of"), which would otherwise make
+   "has cash of $50M" repeat "has debt of $50M". Numbers always count. */
+const pointText = line =>
+  stripBullet(line).replace(/^\[[^\]]*\]\s*/, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const pointWords = line => new Set(
+  (stripBullet(line).replace(/^\[[^\]]*\]\s*/, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+    .filter(w => w.length > 3 || /\d/.test(w)));
+
+// Two bullets are near repeats when nearly all the words of the shorter one are
+// in the other. Under four words is too little to judge (exact repeats aside).
+function samePoint(a, b){
+  const small = a.size <= b.size ? a : b, big = small === a ? b : a;
+  if (small.size < 4) return false;
+  let shared = 0;
+  for (const w of small) if (big.has(w)) shared++;
+  return shared / small.size >= 0.8;
+}
+
+/* Suggested removals for one note: [{drop, keep, exact}], indexes into
+   noteLines(text). Of a pair, the bullet that says less goes; on a tie the
+   later one, so the first time a point was made stays. Only suggestions: the
+   user confirms each one in the tidy dialog. */
+function noteRepeats(text){
+  const lines = noteLines(text), words = lines.map(pointWords), out = [];
+  const plain = lines.map(pointText);
+  const gone = new Set();
+  for (let j = 0; j < lines.length; j++){
+    for (let i = 0; i < j; i++){
+      if (gone.has(i)) continue;
+      const exact = plain[i] === plain[j];
+      if (!exact && !samePoint(words[i], words[j])) continue;
+      const drop = !exact && words[i].size < words[j].size ? i : j;
+      out.push({drop, keep: drop === i ? j : i, exact});
+      gone.add(drop);
+      if (drop === j) break;
+    }
+  }
+  return out.sort((a, b) => a.drop - b.drop);
+}
+
+// render() runs on every keystroke in the filter box; a note only changes on save.
+const repeatsSeen = new Map();
+function noteRepeatsCached(text){
+  if (!repeatsSeen.has(text)) repeatsSeen.set(text, noteRepeats(text));
+  return repeatsSeen.get(text);
+}
+
 function noteBtn(c){
   const k = noteKey(c.exchange, c.ticker);
   const has = !!STATE.notes[k], open = STATE.notesOpen.has(k);
@@ -772,8 +892,13 @@ function renderNote(c){
   const saved = STATE.notes[k] || "";
   if (!STATE.notesOpen.has(k)){
     if (!saved) return "";
+    const n = noteRepeatsCached(saved).length;
+    const tidy = n ? `<button class="note-tidy" data-nk="${esc(k)}" data-exch="${esc(c.exchange)}"
+      data-ticker="${esc(c.ticker)}" data-name="${esc(c.issuer_name)}"
+      title="Review the bullets that repeat another one, and remove the ones you pick"
+      >🧹 ${n} repeated ${n === 1 ? "point" : "points"}</button>` : "";
     return `<div class="note-bar"><ul class="note-view">${
-      noteLines(saved).map(l => `<li>${esc(l)}</li>`).join("")}</ul></div>`;
+      noteLines(saved).map(l => `<li>${esc(l)}</li>`).join("")}</ul>${tidy}</div>`;
   }
   const draft = STATE.noteDraft[k] !== undefined ? STATE.noteDraft[k] : (saved || BULLET);
   return `<div class="note-bar editing">
@@ -807,6 +932,72 @@ async function saveNote(ds){
   } catch(e){ toast("Note save failed: " + e.message); }
 }
 
+/* The tidy dialog: the whole note as a diff. Each repeated bullet is a "−"
+   line with a box to tick, under the line it repeats; nothing is removed
+   unless its box is ticked, and nothing is saved until "Remove" is pressed. */
+function renderTidy(text, picked){
+  const lines = noteLines(text), sugg = noteRepeats(text);
+  const byDrop = new Map(sugg.map(s => [s.drop, s]));
+  const rows = lines.map((l, i) => {
+    const s = byDrop.get(i), n = i + 1;
+    if (!s) return `<li class="tidy-row"><span class="tidy-n">${n}</span>
+      <span class="tidy-mark"> </span><span class="tidy-text">${esc(l)}</span></li>`;
+    const on = picked.has(i);
+    return `<li class="tidy-row drop${on ? " on" : ""}"><span class="tidy-n">${n}</span>
+      <span class="tidy-mark">−</span>
+      <label class="tidy-text"><input type="checkbox" class="tidy-pick" data-i="${i}"${on ? " checked" : ""}>
+        <span>${esc(l)}</span>
+        <span class="tidy-why">${s.exact ? "the same as" : "says the same as"} line ${s.keep + 1}</span>
+      </label></li>`;
+  }).join("");
+  return `<p class="hint">Tick each bullet you want removed. The rest stay as they are.</p>
+    <ol class="tidy-diff">${rows}</ol>`;
+}
+
+function openTidy(ds){
+  const text = STATE.notes[ds.nk] || "";
+  STATE.tidy = {key: ds.nk, exch: ds.exch, ticker: ds.ticker, text, picked: new Set()};
+  document.getElementById("tidy-title").textContent = `Repeated points: ${ds.name || ds.nk}`;
+  paintTidy();
+  document.getElementById("tidy").classList.remove("hidden");
+  document.getElementById("tidy-close").focus();
+}
+
+function paintTidy(){
+  const t = STATE.tidy;
+  document.getElementById("tidy-body").innerHTML = renderTidy(t.text, t.picked);
+  const go = document.getElementById("tidy-apply");
+  go.disabled = !t.picked.size;
+  go.textContent = t.picked.size ? `Remove ${t.picked.size} ${t.picked.size === 1 ? "bullet" : "bullets"}`
+                                 : "Remove";
+}
+
+function closeTidy(){ document.getElementById("tidy").classList.add("hidden"); STATE.tidy = null; }
+function tidyOpen(){ return !document.getElementById("tidy").classList.contains("hidden"); }
+
+async function applyTidy(){
+  const t = STATE.tidy; if (!t || !t.picked.size) return;
+  // An interview may have added bullets since the dialog opened; saving the old
+  // text would drop them.
+  await loadNotes();
+  if ((STATE.notes[t.key] || "") !== t.text){
+    toast("This note changed since you opened it. Look again before removing.");
+    closeTidy(); render(); return;
+  }
+  const text = noteLines(t.text).filter((_, i) => !t.picked.has(i)).map(l => BULLET + l).join("\n");
+  try {
+    const r = await fetch("/api/notes", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({exchange: t.exch, ticker: t.ticker, text})
+    });
+    const d = await r.json();
+    if (!d.saved){ toast(d.msg || "Note not saved."); return; }
+    toast(`Removed ${t.picked.size} repeated ${t.picked.size === 1 ? "bullet" : "bullets"}.`);
+    if (text) STATE.notes[t.key] = text; else delete STATE.notes[t.key];
+    closeTidy(); render();
+  } catch(e){ toast("Note save failed: " + e.message); }
+}
+
 // Precompute a lowercased search string per company/box/person once when data
 // loads, so filtering on each keystroke is a plain substring test (no per-item
 // array-build/join/lowercase). This is the app's main hot path.
@@ -815,13 +1006,13 @@ function indexCompanies(d){
   for (const c of d.companies || []){
     c._hay = (c.issuer_name + " " + c.exchange + ":" + c.ticker).toLowerCase();
     for (const t of c.transactions || [])
-      t._hay = ((t.insider_name||"") + " " + (t.insider_role||"")).toLowerCase();
+      t._hay = ((t.insider_name||"") + " " + nickOf(t.insider_name) + " " + (t.insider_role||"")).toLowerCase();
   }
 }
 function indexInsiders(d){
   for (const p of d.insiders || []){
     const cos = (p.companies||[]).map(c => c.issuer_name+" "+c.ticker+" "+c.exchange).join(" ");
-    p._hay = ((p.insider_name||"") + " " + (p.roles||[]).join(" ") + " " + cos).toLowerCase();
+    p._hay = ((p.insider_name||"") + " " + nickOf(p.insider_name) + " " + (p.roles||[]).join(" ") + " " + cos).toLowerCase();
   }
 }
 
@@ -927,7 +1118,7 @@ function renderTxnTable(rows, key){
     const who = t.is_issuer_buyback
       ? esc(t.insider_name)
       : `<button class="xnav" data-person="${esc(t.insider_name)}"
-           title="See every company ${esc(t.insider_name)} traded">${esc(t.insider_name)}</button>`;
+           title="See every company ${esc(t.insider_name)} traded">${nameHtml(t.insider_name)}</button>`;
     return `<tr>
       <td class="t-date">${esc(t.date||"—")}</td>
       <td>${who}${badge}</td>
@@ -1122,8 +1313,8 @@ function graphSvg(model){
     const alone = p.keys.length ? "" : " alone";
     return `<g class="gnode person${alone}" data-person="${esc(p.name)}" data-kind="${esc(p.kind || "insider")}" tabindex="0" role="button"
       aria-label="${esc(p.name)}">
-      <title>${esc(p.name)}</title>
-      <text x="${px - 16}" y="${y}" text-anchor="end" dominant-baseline="middle" aria-hidden="true">${esc(clipLabel(p.name, 32))}</text>
+      <title>${esc(nickOf(p.name) ? `${nickOf(p.name)} (${p.name})` : p.name)}</title>
+      <text x="${px - 16}" y="${y}" text-anchor="end" dominant-baseline="middle" aria-hidden="true">${esc(clipLabel(nickOf(p.name) || p.name, 32))}</text>
       <circle cx="${px}" cy="${y}" r="6"/>
     </g>`;
   }).join("");
@@ -1540,7 +1731,7 @@ function quietListHtml(kind, rows){
     : "Everyone on this page is set to notify you.";
   const body = rows.map(row => {
     if (kind === "person"){
-      return `<div class="quiet-row"><span class="lbl">${esc(row.insider_name)}</span>
+      return `<div class="quiet-row"><span class="lbl">${nameHtml(row.insider_name)}</span>
         ${bellBtn("person", {name:row.insider_name, label:row.insider_name})}</div>`;
     }
     return `<div class="quiet-row"><span class="lbl">${esc(row.issuer_name)}</span>
@@ -1638,8 +1829,10 @@ function renderPerson(p){
   return `
   <section class="company">
     <div class="company-head">
-      <span class="name">${esc(p.insider_name)}</span>
+      <span class="name">${nameHtml(p.insider_name)}</span>
       <span class="badge ${kind}">${kind}</span>
+      <button class="sedi-link" data-nick="${esc(p.insider_name)}"
+        title="${nickOf(p.insider_name) ? "Change the name you know this insider by" : "Add the name you know this insider by, like the owner of a holding company"}">✎ Nickname</button>
       <span class="sub">${esc(roles)} · ${nCo} · ${p.txn_count} txns${p.latest_date? " · latest "+p.latest_date : ""}
         · net ${p.net_value>=0?'+':''}${fmtMoney(p.net_value, cur)}</span>
       ${bellBtn("person", {name:p.insider_name, label:p.insider_name})}
@@ -1777,7 +1970,7 @@ async function toggleAlarm(ds){
 function alarmRow(a){
   return `
     <div class="alarm-row">
-      <span class="lbl">${esc(a.label)}</span>
+      <span class="lbl">${a.type === "person" && nickOf(a.name) ? nameHtml(a.name) : esc(a.label)}</span>
       <button class="del-co del-alarm" data-id="${esc(a.id)}" title="Delete alarm">✕ Delete</button>
     </div>`;
 }
@@ -2145,6 +2338,23 @@ function totalMismatch(t){
   return Math.abs(t.shares * t.avg_price - t.total_value) > 0.01 * Math.abs(t.total_value);
 }
 
+// Names in the log open the company or insider, like everywhere else in the app.
+const coLink = (exch, ticker, name) => !ticker ? esc(name || "") :
+  `<button class="xnav" data-exch="${esc(exch)}" data-ticker="${esc(ticker)}" data-name="${esc(name || ticker)}"
+     title="Open ${esc(name || ticker)}">${esc(name || ticker)}</button>
+   <span class="ticker">${esc(exch)}:${esc(ticker)}</span>`;
+const personLink = name => !name ? "" :
+  `<button class="xnav" data-person="${esc(name)}" title="See every company ${esc(name)} traded">${nameHtml(name)}</button>`;
+
+// The alert's heading: its company or insider, from the alarm it fired for.
+function notifHead(e){
+  const label = e.label || e.title || "";
+  const [kind, ...rest] = String(e.alarm_key || "").split(":");
+  if (kind === "company" && rest.length === 2) return coLink(rest[0], rest[1], label);
+  if (kind === "person") return personLink(((e.trades || [])[0] || {}).insider_name || label);
+  return esc(label);
+}
+
 function notifTrades(trades){
   if (!trades || !trades.length) return "";
   const num = v => v == null ? "–" : Number(v).toLocaleString(undefined, {maximumFractionDigits: 4});
@@ -2152,15 +2362,19 @@ function notifTrades(trades){
     const bad = t.suspect || totalMismatch(t);
     const why = [t.suspect && "price far from usual", totalMismatch(t) && "total ≠ shares × price"]
       .filter(Boolean).join(", ");
+    const cur = t.currency ? " " + esc(t.currency) : "";
+    const money = v => v == null ? "–" : num(v) + cur;
+    // A flag gets a line of its own under the trade; a clean trade needs no "ok".
     return `<tr class="${bad ? "suspect" : ""}">
-      <td>${esc(t.transaction_date)}</td><td>${esc(t.insider_name)}</td>
+      <td>${esc(t.transaction_date)}</td><td>${coLink(t.exchange, t.ticker, t.issuer_name)}</td>
+      <td>${personLink(t.insider_name)}</td>
       <td>${esc(t.transaction_type)}</td><td>${num(t.shares)}</td>
-      <td>${num(t.avg_price)} ${esc(t.currency || "")}</td><td>${num(t.total_value)}</td>
-      <td>${num(t.usual_price)}</td><td>${esc(t.source || "")}</td>
-      <td>${bad ? "⚠ " + esc(why) : "ok"}</td></tr>`;
+      <td>${money(t.avg_price)}</td><td>${money(t.total_value)}</td>
+      <td>${money(t.usual_price)}</td><td>${esc(t.source || "")}</td></tr>` +
+      (bad ? `<tr class="suspect"><td colspan="9">⚠ ${esc(why)}</td></tr>` : "");
   }).join("");
-  return `<table><thead><tr><th>Date</th><th>Insider</th><th>Type</th><th>Shares</th>
-    <th>Price each</th><th>Total</th><th>Usual price</th><th>Source</th><th>Check</th></tr></thead>
+  return `<table><thead><tr><th>Date</th><th>Company</th><th>Insider</th><th>Type</th><th>Shares</th>
+    <th>Price each</th><th>Total</th><th>Usual price</th><th>Source</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
 }
 
@@ -2179,7 +2393,7 @@ function renderNotifications(){
         ${run.entries.length} notification${run.entries.length === 1 ? "" : "s"}</p>` +
       run.entries.map(e => {
         const sent = (e.channels || []).map(c => c.channel + (c.ok ? " ✓" : " ✗")).join(", ");
-        return `<div class="notif"><b>${esc(e.label || e.title || "")}</b>
+        return `<div class="notif"><b>${notifHead(e)}</b>
           <span class="hint">#${esc(e.index)} · ${esc(sent || "not sent")}</span>
           <ul>${(e.lines || []).map(l => `<li>${esc(l)}</li>`).join("")}</ul>
           ${notifTrades(e.trades)}</div>`;
@@ -3091,6 +3305,8 @@ feed.addEventListener("click", e => {
   if (chartBtn){ goToChart(chartBtn.dataset.exch, chartBtn.dataset.ticker); return; }
   const bell = e.target.closest(".bell");
   if (bell){ toggleAlarm(bell.dataset); return; }
+  const nick = e.target.closest("[data-nick]");
+  if (nick){ editNickname(nick.dataset.nick); return; }
   const find = e.target.closest("[data-find-insider]");
   if (find){ startInsiderFind(find.dataset.findInsider); return; }
   const showAll = e.target.closest(".show-all");
@@ -3123,6 +3339,8 @@ feed.addEventListener("click", e => {
     if (ta){ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
     return;
   }
+  const tidyBtn = e.target.closest(".note-tidy");
+  if (tidyBtn){ openTidy(tidyBtn.dataset); return; }
   const save = e.target.closest(".note-save");
   if (save){ saveNote(save.dataset); return; }
   const cancel = e.target.closest(".note-cancel");
@@ -3309,18 +3527,20 @@ async function pollRefresh(){
       // Land on full and hold a beat, so the bar is seen finishing rather than
       // vanishing at whatever the last poll happened to catch (e.g. 11 of 12).
       setProgress(true, 1, 1);
-      hideTimer = setTimeout(()=>{ setProgress(false); }, 900);
+      hideTimer = setTimeout(()=>{ setProgress(false); renderPhases([]); }, 900);
       if (insider) await showInsiderFindResult();
       else await load();                       // show freshly scraped data
     } else {
       setProgress(false);                      // failed: don't imply completion
+      renderPhases([]);
       if (insider){
         insiderFindBody(`<div class="find-msg">${esc(d.message || "The search failed.")}</div>`);
       }
     }
-    // A clean run's summary fades; one where something failed stays until the
-    // next job, since "SEDI stopped: …" is the part worth reading.
-    if (d.ok && !d.warn) setTimeout(()=>{ refreshMsg.textContent = ""; renderPhases([]); }, 6000);
+    // The stage bars close once the job is over. A clean run's summary fades too;
+    // one where something failed stays until the next job, since it names what
+    // stopped ("SEDI stopped: …") and the bars no longer show it.
+    if (d.ok && !d.warn) setTimeout(()=>{ refreshMsg.textContent = ""; }, 6000);
   } catch(e){
     clearInterval(pollTimer); pollTimer = null;
     setProgress(false);
@@ -3431,6 +3651,21 @@ document.getElementById("settings").addEventListener("click", e => {
   if (e.target.id === "settings") closeSettings();
 });
 
+document.getElementById("tidy-close").addEventListener("click", closeTidy);
+document.getElementById("tidy-apply").addEventListener("click", applyTidy);
+document.getElementById("tidy").addEventListener("click", e => {
+  if (e.target.id === "tidy") closeTidy();
+});
+document.getElementById("tidy").addEventListener("change", e => {
+  const box = e.target.closest(".tidy-pick");
+  if (!box || !STATE.tidy) return;
+  const i = Number(box.dataset.i);
+  if (box.checked) STATE.tidy.picked.add(i); else STATE.tidy.picked.delete(i);
+  paintTidy();
+  const again = document.querySelector(`.tidy-pick[data-i="${i}"]`);
+  if (again) again.focus();   // repainting must not throw keyboard users back to the top
+});
+
 document.getElementById("suggest-close").addEventListener("click", closeSuggest);
 document.getElementById("suggest-add").addEventListener("click", confirmSuggest);
 document.getElementById("suggest").addEventListener("click", e => {
@@ -3446,6 +3681,11 @@ document.getElementById("insider-find").addEventListener("click", e => {
 });
 
 document.addEventListener("keydown", e => {
+  if (tidyOpen()){
+    if (e.key === "Escape"){ closeTidy(); return; }
+    trapFocus(e, "tidy");
+    return;   // the dialog owns the keyboard while it is up
+  }
   if (suggestOpen()){
     if (e.key === "Escape"){ closeSuggest(); return; }
     trapFocus(e, "suggest");
@@ -3502,7 +3742,7 @@ async function resumeRefresh(){
 // Alarms and notes first, so the 🔔 and 📝 buttons render their state on the
 // very first paint instead of flipping on a second pass.
 watchSystemTheme();
-Promise.all([loadAlarms(), loadNotes(), loadTheme(), loadAutostart(), loadStorage()]).then(() => {
+Promise.all([loadAlarms(), loadNotes(), loadNicknames(), loadTheme(), loadAutostart(), loadStorage()]).then(() => {
   load();
   resumeRefresh();
 });

@@ -55,7 +55,14 @@ data services.
   fetched in the last hour, and a trade both sources report is shown once (SEDI's
   copy). The daily timer runs `insight-scrape --source edgar`.
 - **Notes** — free-text per company (a bullet list in the UI), shown above that
-  company's activity. User-authored; never touched by the scraper.
+  company's activity. User-authored; never touched by the scraper. A note with
+  repeated bullets (same words, ignoring the `[Speaker - Date]` tag) shows **🧹 N
+  repeated points**, which opens a diff of the note: nothing is removed unless its
+  box is ticked. Pure UI (`noteRepeats`); saves through `/api/notes`.
+- **Nicknames** — **✎ Nickname** on an insider's card stores the name you know
+  them by (a holding company's owner), in `nicknames.json` keyed by the filed name.
+  Shown beside the filed name, never instead of it, and found by search. Links,
+  alarms and SEDI/EDGAR lookups still use the filed name.
 - **History accumulation** — each scrape writes a dated snapshot; `store.py` folds
   them deduped into one store, so the window deepens over time. Defaults to the
   **last 2 weeks**; wider ranges are one click away.
@@ -285,7 +292,7 @@ insight/
   finds.py        what followed insiders trade; the Insiders tab's "not on your list" box
   store.py        dated snapshots -> one deduplicated store, folded incrementally
   aggregate.py    records -> company/insider views (+ in-memory access cache)
-  notes.py        per-company user notes (EXCH:TICKER -> text)
+  notes.py        per-company user notes (EXCH:TICKER -> text) + insider nicknames
   settings.py     theme preferences; separate from notify.json
   profiles.py     Chromium cache caps + pruning (keeps cookies/CAPTCHA)
   autostart.py    per-user 'open at login' entry, per OS convention

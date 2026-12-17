@@ -48,6 +48,8 @@ const LEXICAL = [
   "noteKey",
   "stripBullet",
   "noteLines",
+  "nickOf",
+  "nameHtml",
   "navSnapshot",
   "sameNav",
   "sameButQuery",

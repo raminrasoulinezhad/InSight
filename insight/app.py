@@ -1232,6 +1232,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/notes":
             self._send_json(200, {"notes": notes.load_notes(paths.notes_file())})
+        elif path == "/api/nicknames":
+            self._send_json(200, {"nicknames": notes.load_notes(paths.nicknames_file())})
         elif path == "/api/stakes":
             from .stakes import load as load_stakes
             from .stakes import public_view
@@ -1369,6 +1371,15 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("exchange", ""),
                     body.get("ticker", ""),
                     body.get("text", ""),
+                )
+                self._send_json(200 if saved else 400, {"saved": saved, "msg": msg})
+            except Exception as e:
+                self._send_json(400, {"saved": False, "msg": f"bad request: {e}"})
+        elif parsed.path == "/api/nicknames":
+            try:
+                body = self._read_json()
+                saved, msg = notes.save_nickname(
+                    paths.nicknames_file(), str(body.get("name", "")), str(body.get("nickname", ""))
                 )
                 self._send_json(200 if saved else 400, {"saved": saved, "msg": msg})
             except Exception as e:

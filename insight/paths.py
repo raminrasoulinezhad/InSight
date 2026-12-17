@@ -44,6 +44,7 @@ RECORD_NAMES: tuple[str, ...] = (
     "companies.json",
     "delisted.json",
     "notes.json",
+    "nicknames.json",
     "settings.json",
     "sedi_history.json",
     "insider_finds.json",
@@ -187,6 +188,12 @@ def settings_file() -> Path:
     SMTP credentials.
     """
     return app_dir() / "settings.json"
+
+
+def nicknames_file() -> Path:
+    """Names the user knows an insider by ("Eric Sprott" for 2176423 Ontario Ltd),
+    keyed by the insider's filed name in upper case. User-authored, like notes."""
+    return app_dir() / "nicknames.json"
 
 
 def notes_file() -> Path:

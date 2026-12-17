@@ -100,6 +100,7 @@ def client(tmp_path: Path, monkeypatch) -> Iterator[Client]:
     monkeypatch.setattr(app, "DATA_DIR", data)
     monkeypatch.setattr(app, "CONFIG", config)
     monkeypatch.setattr(paths, "notes_file", lambda: tmp_path / "notes.json")
+    monkeypatch.setattr(paths, "nicknames_file", lambda: tmp_path / "nicknames.json")
     monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
     monkeypatch.setattr(paths, "notify_file", lambda: tmp_path / "notify.json")
     monkeypatch.setattr(paths, "sedi_pages_dir", lambda: tmp_path / "sedi-pages")
@@ -215,6 +216,26 @@ class TestNotes:
             raise AssertionError("expected an error status")
         except urllib.error.HTTPError as e:
             assert e.code == 400
+
+
+class TestNicknames:
+    def test_round_trip_keyed_by_the_filed_name(self, client: Client):
+        status, d = client.post(
+            "/api/nicknames", {"name": " 2176423  ontario ltd ", "nickname": "Eric  Sprott"}
+        )
+        assert (status, d["saved"]) == (200, True)
+        assert client.get("/api/nicknames")[1]["nicknames"] == {
+            "2176423 ONTARIO LTD": "Eric Sprott"
+        }
+
+    def test_blank_clears_it(self, client: Client):
+        client.post("/api/nicknames", {"name": "Acme Holdings", "nickname": "Jane"})
+        client.post("/api/nicknames", {"name": "ACME HOLDINGS", "nickname": " "})
+        assert client.get("/api/nicknames")[1]["nicknames"] == {}
+
+    def test_needs_an_insider_and_a_sane_length(self, client: Client):
+        assert client.post("/api/nicknames", {"nickname": "x"})[0] == 400
+        assert client.post("/api/nicknames", {"name": "A", "nickname": "x" * 101})[0] == 400
 
 
 class TestSettings:

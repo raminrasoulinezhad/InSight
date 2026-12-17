@@ -91,6 +91,7 @@ def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
     monkeypatch.setattr(app, "DATA_DIR", data)
     monkeypatch.setattr(app, "CONFIG", config)
     monkeypatch.setattr(paths, "notes_file", lambda: tmp_path / "notes.json")
+    monkeypatch.setattr(paths, "nicknames_file", lambda: tmp_path / "nicknames.json")
     monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
     monkeypatch.setattr(paths, "notify_file", lambda: tmp_path / "notify.json")
     monkeypatch.setattr(paths, "sedi_pages_dir", lambda: tmp_path / "sedi-pages")
@@ -455,3 +456,21 @@ class TestFindingAnInsidersCompanies:
             "document.getElementById('insider-find').classList.contains('hidden')", timeout=5_000
         )
         assert page.evaluate("document.activeElement.dataset.findInsider") is not None
+
+
+def test_tidy_dialog_removes_only_the_ticked_repeat(page, tmp_path: Path) -> None:
+    """Repeated note bullets: the dialog removes what is ticked, and only on Remove."""
+    point = "• Drilling starts in March at Red Lake"
+    (tmp_path / "notes.json").write_text(
+        json.dumps({"TSE:ABC": f"{point}\n• Other\n{point}"}), encoding="utf-8"
+    )
+    page.reload()
+    page.click(".note-tidy")
+    page.wait_for_selector("#tidy:not(.hidden)")
+    assert page.is_disabled("#tidy-apply")
+    page.check(".tidy-pick")
+    page.click("#tidy-apply")
+    page.wait_for_selector("#tidy.hidden", state="attached")
+    page.wait_for_function("!document.querySelector('.note-tidy')")
+    saved = json.loads((tmp_path / "notes.json").read_text(encoding="utf-8"))
+    assert saved["TSE:ABC"] == f"{point}\n• Other"

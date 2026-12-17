@@ -80,3 +80,22 @@ test("the shipped markup starts hidden and is announced", () => {
   assert.match(div, /role="progressbar"/);
   assert.match(div, /aria-label=/, "a bare bar tells a screen reader nothing");
 });
+
+test("a fetch that ends with a warning closes its stage bars but keeps the summary", async () => {
+  const status = { running: false, ok: true, warn: true, message: "SEDI stopped: blocked" };
+  const ui = loadUi({ fetchResponses: { "/api/refresh/status": status } });
+  ui.ctx.renderPhases([{ name: "SEDI", state: "running", done: 1, total: 3 }]);
+  assert.ok(!ui.el("phases").classList.contains("hidden"));
+  await ui.ctx.pollRefresh();
+  await new Promise((r) => setTimeout(r, 950));   // past the hold at 100%
+  assert.ok(ui.el("phases").classList.contains("hidden"));
+  assert.equal(ui.el("refreshmsg").textContent, "SEDI stopped: blocked");
+});
+
+test("a failed fetch closes its stage bars at once", async () => {
+  const status = { running: false, ok: false, message: "Fetch failed" };
+  const ui = loadUi({ fetchResponses: { "/api/refresh/status": status } });
+  ui.ctx.renderPhases([{ name: "SEDI", state: "running", done: 1, total: 3 }]);
+  await ui.ctx.pollRefresh();
+  assert.ok(ui.el("phases").classList.contains("hidden"));
+});
