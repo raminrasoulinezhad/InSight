@@ -34,7 +34,7 @@ jobs:
           node-version: "22"
 
       - name: Set up Python + sync dev deps
-        run: uv sync --group dev
+        run: uv sync --group dev --locked  # fail when uv.lock is out of step
 
       # Chromium is ~150 MB; cache it on the resolved Playwright version so it
       # is downloaded once rather than on every run.
@@ -66,8 +66,6 @@ jobs:
       - name: Type check (mypy)
         run: uv run mypy insight
 
-      - name: Browser-UI tests (node, no deps)
-        run: node --test tests/webui/*.test.mjs
-
+      # Includes the browser-UI suite (tests/test_webui_js.py runs node).
       - name: Tests
         run: uv run pytest
