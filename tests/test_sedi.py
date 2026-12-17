@@ -1164,3 +1164,13 @@ class TestInsiderFetchMatchesCompanySpeed:
         rows = s._picker_rows("a[href*='SVTItdSelectInsider']", Views(), 2)
         assert rows == ["View ID1 Doe, Jane", "View ID2 Sprott, Eric"]
         assert eval_calls == ["a[href*='SVTItdSelectInsider']"]
+
+
+def test_a_damaged_history_file_is_moved_aside_not_read_as_empty(tmp_path):
+    # Read as empty, the next save would write over every company's stored
+    # window and hand-set search query.
+    hist = tmp_path / "sedi_history.json"
+    hist.write_text('{"TSE:ABC": {"until": "2026-1', encoding="utf-8")
+    assert sedi.SediScraper(history_path=hist)._history() == {}
+    assert not hist.exists()
+    assert len(list(tmp_path.glob("sedi_history.json.unreadable-*"))) == 1

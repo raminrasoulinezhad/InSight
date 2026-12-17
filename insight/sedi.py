@@ -56,7 +56,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 from playwright_stealth import Stealth
 
-from . import profiles
+from . import paths, profiles
 from .batch import BotBlocked, BrowserGone
 from .models import InsiderTransaction, parse_int, parse_money, price_is_share_count
 from .paths import sedi_page_filename
@@ -1417,10 +1417,9 @@ class SediScraper:
         a bare date per company, read as {"until": date}."""
         if not self._history_path:
             return {}
-        try:
-            raw = json.loads(self._history_path.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            return {}
+        # read_json moves a damaged file aside: read as empty, the next save
+        # would erase every company's history and hand-stored search query.
+        raw = paths.read_json(self._history_path)
         if not isinstance(raw, dict):
             return {}
         out: dict[str, dict[str, str]] = {}
