@@ -16,6 +16,7 @@ import errno
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -237,8 +238,12 @@ def test_a_missing_chosen_folder_is_not_created(home: Path) -> None:
     assert paths.chrome_profile_dir().is_dir()
 
 
-def _fail_copying_into(dest: Path, monkeypatch) -> None:
-    """Fail the second file written into `dest`, after the backup is done."""
+def _fail_copying_into(dest: Path, monkeypatch) -> Callable[[Path, Path], None]:
+    """Fail the second file written into `dest`, after the backup is done.
+
+    Returns the real copier for a test to put back. Not `monkeypatch.undo()`:
+    that also undoes the `home` fixture, and the next relocate() would then
+    write into the real user's data folder wherever XDG_DATA_HOME points."""
     real = storage._place_file
     calls = {"n": 0}
 
@@ -250,19 +255,18 @@ def _fail_copying_into(dest: Path, monkeypatch) -> None:
         real(src, target)
 
     monkeypatch.setattr(storage, "_place_file", boom)
+    return real
 
 
 def test_choosing_another_folder_cleans_only_its_own_partial_copy(home: Path, monkeypatch) -> None:
     root = _seed()
     first = _mega(home)
-    _fail_copying_into(first, monkeypatch)
+    real = _fail_copying_into(first, monkeypatch)
     with pytest.raises(storage.StorageError):
         storage.relocate(first)
     assert (first / storage.MARKER).is_file()  # a partial copy, marked as ours
 
-    monkeypatch.undo()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(storage, "_place_file", real)
     second = home / "Dropbox"
     storage.relocate(second)
 
@@ -276,16 +280,14 @@ def test_choosing_another_folder_cleans_only_its_own_partial_copy(home: Path, mo
 def test_abandoning_never_deletes_a_folder_marked_by_someone_else(home: Path, monkeypatch) -> None:
     _seed()
     first = _mega(home)
-    _fail_copying_into(first, monkeypatch)
+    real = _fail_copying_into(first, monkeypatch)
     with pytest.raises(storage.StorageError):
         storage.relocate(first)
     # Another transfer has since claimed that folder: its marker is not ours.
     (first / storage.MARKER).write_text('{"id": "someone-else"}', encoding="utf-8")
     (first / "theirs.txt").write_text("keep me", encoding="utf-8")
 
-    monkeypatch.undo()
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(storage, "_place_file", real)
     storage.relocate(home / "Dropbox")
 
     assert (first / "theirs.txt").read_text(encoding="utf-8") == "keep me"
