@@ -296,14 +296,18 @@ insight-scrape ──> batch.scrape_many ──> sedi.SediScraper / edgar.EdgarS
 
 ```
 insight/
-  app.py          local HTTP server + API (/api/data, /api/insiders, /api/watchlist,
-                  /api/notes, /api/notifications, /api/settings, /api/autostart, /api/sedi-page,
-                  /api/refresh, /api/interviews, /api/ai)
+  app.py          local HTTP server + API: /api/data, insiders (people), insider-search,
+                  insider-finds, watchlist, search, notes (+ /summarize), nicknames,
+                  alarms, notifications, notify/{config,settings,test}, stakes, storage,
+                  settings, autostart, sedi-page, refresh (+ /status), ai,
+                  interviews (+ /preview, /apply, /add)
   scrape.py       insight-scrape CLI (targets, output, --source, --insider, prunes)
   batch.py        one scraper over many companies: cache, block streaks, progress
   sedi.py         SEDI scraper (headful, persistent profile, saved report pages)
   edgar.py        SEC EDGAR client + Form 4 parser (US companies and people; no browser)
   finds.py        what followed insiders trade; the Insiders tab's "not on your list" box
+  stakes.py       SEC 13F quarter-end holdings for filers added by name (Stakes tab)
+  storage.py      choose where the records live, and move them there safely
   store.py        dated snapshots -> one deduplicated store, folded incrementally
   aggregate.py    records -> company/insider views (+ in-memory access cache)
   notes.py        per-company user notes (EXCH:TICKER -> text) + insider nicknames

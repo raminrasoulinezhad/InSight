@@ -328,11 +328,11 @@ def build_insiders_view(records: list[Rec]) -> View:
     """Group records into insiders -> the companies they traded.
 
     Unlike the company view, this is NOT gated to the watchlist: it spans EVERY
-    company present in the scraped data (e.g. the broader universe pulled in by
-    `insight-scrape --discover`), because the whole point of the insiders view is
-    to follow a person's trades across all companies, watchlist or not. Issuer
-    buybacks are excluded — they are the company trading its own stock, not a
-    person/insider.
+    company present in the scraped data (e.g. a followed insider's trades in
+    companies off the watchlist, from Fetch all or Find companies), because the
+    whole point of the insiders view is to follow a person's trades across all
+    companies, watchlist or not. Issuer buybacks are excluded — they are the
+    company trading its own stock, not a person/insider.
     """
 
     def company_key(exchange: str, ticker: str) -> str:

@@ -1,6 +1,7 @@
 # Plan: mine YouTube interviews for insight on watchlist companies
 
-_Status: **planned, agreed to build**. Feasibility probed live 2026-08-18 (every number
+_Status: **built** as the Interviews tab (`insight/interviews.py`); CLAUDE.md
+describes it as it is now. Kept as the original plan. Feasibility probed live 2026-08-18 (every number
 below was measured on this machine, not quoted from a blog). Two design decisions are
 still open (see below); phase 1 does not depend on either._
 

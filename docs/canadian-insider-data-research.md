@@ -1,5 +1,8 @@
 # Research: comprehensive, person-searchable Canadian insider data
 
+_Status: **built** as `insight/sedi.py`. MarketBeat, the source this report starts
+from, was removed in Dec 2026._
+
 _Deep-research report, 2026-06-30. Fan-out web search → fetch 20 sources → 51 claims → 25 adversarially verified (21 confirmed / 4 refuted)._
 
 ## Question
