@@ -474,3 +474,36 @@ def test_tidy_dialog_removes_only_the_ticked_repeat(page, tmp_path: Path) -> Non
     page.wait_for_function("!document.querySelector('.note-tidy')")
     saved = json.loads((tmp_path / "notes.json").read_text(encoding="utf-8"))
     assert saved["TSE:ABC"] == f"{point}\n• Other"
+
+
+def test_settings_run_summarizes_long_notes_one_company_at_a_time(
+    page, tmp_path: Path, monkeypatch
+) -> None:
+    """Each long note is shown as a diff; one is replaced, the next kept as it was."""
+    from types import SimpleNamespace
+
+    from insight import llm
+
+    reply = SimpleNamespace(text='{"bullets": ["Drilling starts in Q2", "Invented target $9"]}')
+    fake = SimpleNamespace(routes=[1], complete=lambda prompt, **kw: reply)
+    monkeypatch.setattr(llm, "default_router", lambda: fake)
+    long_note = "\n".join(f"• point {i} about drilling" for i in range(8))
+    (tmp_path / "notes.json").write_text(
+        json.dumps({"TSE:ABC": long_note, "TSE:XYZ": long_note}), encoding="utf-8"
+    )
+    page.reload()
+    page.wait_for_selector(".company")
+    page.click("#settings-open")
+    page.click("#settings-nav button[data-page='ai']")
+    page.click("#summarize-all")
+    page.wait_for_selector(".tidy-row.add")
+    assert "(1 of 2)" in page.inner_text("#tidy-title")
+    assert page.is_checked(".tidy-pick[data-i='0']")
+    assert not page.is_checked(".tidy-pick[data-i='1']")  # its number is not in the note
+    page.click("#tidy-apply")
+    page.wait_for_function("document.querySelector('#tidy-title').textContent.includes('2 of 2')")
+    page.wait_for_selector(".tidy-row.add")
+    page.click("#tidy-skip")
+    page.wait_for_selector("#tidy.hidden", state="attached")
+    saved = json.loads((tmp_path / "notes.json").read_text(encoding="utf-8"))
+    assert saved == {"TSE:ABC": "• Drilling starts in Q2", "TSE:XYZ": long_note}

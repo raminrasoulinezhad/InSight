@@ -380,6 +380,13 @@
   .tidy-text { flex:1 1 auto; min-width:0; }
   label.tidy-text { cursor:pointer; }
   .tidy-why { display:block; color:var(--muted); font-size:11px; }
+  #tidy-skip { background:transparent; color:var(--text); border:1px solid var(--line);
+    border-radius:6px; padding:4px 12px; font-size:13px; cursor:pointer; }
+  #tidy-skip.hidden { display:none; }
+  .tidy-row.add { border-left-color:var(--buy); }
+  .tidy-row.add .tidy-mark { color:var(--buy); }
+  .tidy-row.add:not(.on) .tidy-text > span:first-of-type { color:var(--muted); }
+  .tidy-diff + .tidy-diff { margin-top:0; }
   #tidy-apply { background:var(--panel2); color:var(--accent); border:1px solid var(--accent);
     border-radius:6px; padding:4px 12px; font-size:13px; cursor:pointer; }
   #tidy-apply:disabled { color:var(--muted); border-color:var(--line); cursor:default; }
@@ -688,6 +695,7 @@
       <div id="tidy-body"></div>
       <div class="iv-actions">
         <button class="primary" id="tidy-apply" disabled>Remove</button>
+        <button class="hidden" id="tidy-skip">Keep the note as it is</button>
       </div>
     </div>
   </div>
@@ -897,8 +905,13 @@ function renderNote(c){
       data-ticker="${esc(c.ticker)}" data-name="${esc(c.issuer_name)}"
       title="Review the bullets that repeat another one, and remove the ones you pick"
       >🧹 ${n} repeated ${n === 1 ? "point" : "points"}</button>` : "";
+    const sum = noteLines(saved).length >= SUMMARY_MIN ? `<button class="note-tidy note-sum"
+      data-nk="${esc(k)}" data-exch="${esc(c.exchange)}" data-ticker="${esc(c.ticker)}"
+      data-name="${esc(c.issuer_name)}"
+      title="Ask the AI engine (chosen on the Interviews tab) for a shorter note keeping the insights, insider moves and each speaker's view. You confirm every bullet."
+      >✨ Summarize</button>` : "";
     return `<div class="note-bar"><ul class="note-view">${
-      noteLines(saved).map(l => `<li>${esc(l)}</li>`).join("")}</ul>${tidy}</div>`;
+      noteLines(saved).map(l => `<li>${esc(l)}</li>`).join("")}</ul>${tidy}${sum}</div>`;
   }
   const draft = STATE.noteDraft[k] !== undefined ? STATE.noteDraft[k] : (saved || BULLET);
   return `<div class="note-bar editing">
@@ -954,47 +967,122 @@ function renderTidy(text, picked){
     <ol class="tidy-diff">${rows}</ol>`;
 }
 
-function openTidy(ds){
+/* A summary suggestion as a diff: every bullet of today's note as a "−" line,
+   then the model's bullets as "+" lines, each with a box. A bullet that names
+   a speaker tag or a number the note does not have starts unticked, with the
+   reason under it. Nothing changes until "Replace note" is pressed. */
+function renderSummary(text, proposal, picked){
+  const old = noteLines(text).map(l => `<li class="tidy-row drop"><span class="tidy-mark">−</span>
+    <span class="tidy-text">${esc(l)}</span></li>`).join("");
+  const add = proposal.map((b, i) => `<li class="tidy-row add${picked.has(i) ? " on" : ""}">
+    <span class="tidy-mark">+</span>
+    <label class="tidy-text"><input type="checkbox" class="tidy-pick" data-i="${i}"${picked.has(i) ? " checked" : ""}>
+      <span>${esc(b.text)}</span>
+      ${(b.warn || []).length ? `<span class="tidy-why">⚠ ${esc(b.warn.join("; "))}</span>` : ""}
+    </label></li>`).join("");
+  return `<p class="hint">The note would be replaced by the ticked + bullets. Untick any
+      you do not want. The current note is kept in notes-replaced.jsonl.</p>
+    <ol class="tidy-diff">${old}</ol><ol class="tidy-diff">${add}</ol>`;
+}
+
+const companyNameOf = key => {
+  const c = ((STATE.data || {}).companies || []).find(x => noteKey(x.exchange, x.ticker) === key);
+  return c ? c.issuer_name : key;
+};
+
+// Companies whose note is long enough to summarize, for the Settings run.
+const longNotes = () => Object.keys(STATE.notes)
+  .filter(k => noteLines(STATE.notes[k]).length >= SUMMARY_MIN)
+  .sort()
+  .map(k => { const [exch, ticker] = k.split(":"); return {nk:k, exch, ticker, name: companyNameOf(k)}; });
+const SUMMARY_MIN = 8;   // matches note_summary.MIN_BULLETS
+
+function openTidy(ds, mode = "repeats", queue = []){
   const text = STATE.notes[ds.nk] || "";
-  STATE.tidy = {key: ds.nk, exch: ds.exch, ticker: ds.ticker, text, picked: new Set()};
-  document.getElementById("tidy-title").textContent = `Repeated points: ${ds.name || ds.nk}`;
+  STATE.tidy = {key: ds.nk, exch: ds.exch, ticker: ds.ticker, name: ds.name || ds.nk,
+                text, mode, queue, picked: new Set(), proposal: [], loading: mode === "summary"};
+  const of = STATE.tidyTotal > 1 ? ` (${STATE.tidyTotal - queue.length} of ${STATE.tidyTotal})` : "";
+  document.getElementById("tidy-title").textContent =
+    (mode === "summary" ? "Summarize: " : "Repeated points: ") + STATE.tidy.name + of;
   paintTidy();
   document.getElementById("tidy").classList.remove("hidden");
   document.getElementById("tidy-close").focus();
+  if (mode === "summary") fetchSummary(STATE.tidy);
+}
+
+// Per company from its note, or every long note in turn from Settings.
+function startSummaries(list){
+  if (!list.length){ toast(`No note has ${SUMMARY_MIN} or more bullets.`); return; }
+  STATE.tidyTotal = list.length;
+  openTidy(list[0], "summary", list.slice(1));
+}
+
+async function fetchSummary(t){
+  let d;
+  try {
+    d = await (await fetch("/api/notes/summarize", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({exchange: t.exch, ticker: t.ticker, name: t.name})
+    })).json();
+  } catch(e){ d = {ok:false, msg: "Could not reach the app: " + e.message}; }
+  if (STATE.tidy !== t) return;              // skipped or closed while it ran
+  t.loading = false;
+  if (!d.ok){ t.error = d.msg || "Could not summarize."; paintTidy(); return; }
+  t.text = d.previous;                       // what the model read is what gets replaced
+  t.proposal = d.bullets || [];
+  t.proposal.forEach((b, i) => { if (!(b.warn || []).length) t.picked.add(i); });
+  paintTidy();
 }
 
 function paintTidy(){
   const t = STATE.tidy;
-  document.getElementById("tidy-body").innerHTML = renderTidy(t.text, t.picked);
-  const go = document.getElementById("tidy-apply");
-  go.disabled = !t.picked.size;
-  go.textContent = t.picked.size ? `Remove ${t.picked.size} ${t.picked.size === 1 ? "bullet" : "bullets"}`
-                                 : "Remove";
+  const sum = t.mode === "summary";
+  document.getElementById("tidy-body").innerHTML =
+    !sum ? renderTidy(t.text, t.picked)
+    : t.loading ? `<p class="hint">Summarizing ${esc(t.name)}… this can take a minute.</p>`
+    : t.error ? `<p class="hint">⚠ ${esc(t.error)}</p>`
+    : renderSummary(t.text, t.proposal, t.picked);
+  const go = document.getElementById("tidy-apply"), n = t.picked.size;
+  go.disabled = !n;
+  go.textContent = sum ? (n ? `Replace note with ${n} ${n === 1 ? "bullet" : "bullets"}` : "Replace note")
+    : (n ? `Remove ${n} ${n === 1 ? "bullet" : "bullets"}` : "Remove");
+  const skip = document.getElementById("tidy-skip");
+  skip.classList.toggle("hidden", !sum);
+  skip.textContent = t.queue.length ? "Keep this note, next company" : "Keep the note as it is";
 }
 
-function closeTidy(){ document.getElementById("tidy").classList.add("hidden"); STATE.tidy = null; }
+function closeTidy(){
+  document.getElementById("tidy").classList.add("hidden");
+  STATE.tidy = null; STATE.tidyTotal = 0;
+}
 function tidyOpen(){ return !document.getElementById("tidy").classList.contains("hidden"); }
+
+// Next company of a Settings run, or done.
+function nextTidy(){
+  const q = STATE.tidy ? STATE.tidy.queue : [];
+  if (q.length) openTidy(q[0], "summary", q.slice(1));
+  else { closeTidy(); render(); }
+}
 
 async function applyTidy(){
   const t = STATE.tidy; if (!t || !t.picked.size) return;
-  // An interview may have added bullets since the dialog opened; saving the old
-  // text would drop them.
-  await loadNotes();
-  if ((STATE.notes[t.key] || "") !== t.text){
-    toast("This note changed since you opened it. Look again before removing.");
-    closeTidy(); render(); return;
-  }
-  const text = noteLines(t.text).filter((_, i) => !t.picked.has(i)).map(l => BULLET + l).join("\n");
+  const kept = t.mode === "summary"
+    ? t.proposal.filter((_, i) => t.picked.has(i)).map(b => stripBullet(b.text))
+    : noteLines(t.text).filter((_, i) => !t.picked.has(i));
+  const text = kept.map(l => BULLET + l).join("\n");
   try {
+    // `previous`: the server refuses if the note changed since (an interview
+    // may have added bullets) and keeps the replaced text.
     const r = await fetch("/api/notes", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({exchange: t.exch, ticker: t.ticker, text})
+      body: JSON.stringify({exchange: t.exch, ticker: t.ticker, text, previous: t.text})
     });
     const d = await r.json();
     if (!d.saved){ toast(d.msg || "Note not saved."); return; }
-    toast(`Removed ${t.picked.size} repeated ${t.picked.size === 1 ? "bullet" : "bullets"}.`);
+    toast(t.mode === "summary" ? `${t.name}: note replaced.`
+      : `Removed ${t.picked.size} repeated ${t.picked.size === 1 ? "bullet" : "bullets"}.`);
     if (text) STATE.notes[t.key] = text; else delete STATE.notes[t.key];
-    closeTidy(); render();
+    nextTidy();
   } catch(e){ toast("Note save failed: " + e.message); }
 }
 
@@ -2810,7 +2898,16 @@ function aiPage(){
       provider you tick, in order, and uses the first one that answers. A key
       you save here stays on this computer. It is not copied into the records
       folder. Leave the box empty to keep the key already saved.</p>
-    ${rows}`;
+    ${rows}
+    <div class="panel">
+      <b>Summarize long notes</b>
+      <p class="settings-hint">${longNotes().length} ${longNotes().length === 1 ? "company has" : "companies have"}
+        a note of ${SUMMARY_MIN} or more bullets. Go through them one at a time: each
+        shows the suggested shorter note as a diff, and you replace or keep it.
+        Uses the engine picked on the Interviews tab.</p>
+      <div class="frow"><button class="btn" type="button" id="summarize-all"
+        ${longNotes().length ? "" : "disabled"}>Review long notes…</button></div>
+    </div>`;
 }
 
 async function postAi(body){
@@ -3339,6 +3436,8 @@ feed.addEventListener("click", e => {
     if (ta){ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
     return;
   }
+  const sumBtn = e.target.closest(".note-sum");
+  if (sumBtn){ STATE.tidyTotal = 1; openTidy(sumBtn.dataset, "summary"); return; }
   const tidyBtn = e.target.closest(".note-tidy");
   if (tidyBtn){ openTidy(tidyBtn.dataset); return; }
   const save = e.target.closest(".note-save");
@@ -3629,6 +3728,7 @@ document.getElementById("settings-pane").addEventListener("click", e => {
   const card = e.target.closest(".theme-card");
   if (card) pickTheme(card.dataset.themeId);
   if (e.target.id === "storage-move") submitStorage(false);
+  if (e.target.id === "summarize-all"){ closeSettings(); startSummaries(longNotes()); }
   if (e.target.id === "storage-local") submitStorage(true);
   const save = e.target.closest("[data-ai-save]");
   if (save){
@@ -3653,6 +3753,7 @@ document.getElementById("settings").addEventListener("click", e => {
 
 document.getElementById("tidy-close").addEventListener("click", closeTidy);
 document.getElementById("tidy-apply").addEventListener("click", applyTidy);
+document.getElementById("tidy-skip").addEventListener("click", nextTidy);
 document.getElementById("tidy").addEventListener("click", e => {
   if (e.target.id === "tidy") closeTidy();
 });

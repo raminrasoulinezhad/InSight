@@ -58,7 +58,14 @@ data services.
   company's activity. User-authored; never touched by the scraper. A note with
   repeated bullets (same words, ignoring the `[Speaker - Date]` tag) shows **🧹 N
   repeated points**, which opens a diff of the note: nothing is removed unless its
-  box is ticked. Pure UI (`noteRepeats`); saves through `/api/notes`.
+  box is ticked. Pure UI (`noteRepeats`); saves through `/api/notes`. A note of
+  8+ bullets also offers **✨ Summarize** (or Settings ▸ AI ▸ Review long notes,
+  one company after another): `note_summary.py` asks the Interviews tab's engine
+  for at most 8 bullets keeping insights, insider moves and each speaker's view,
+  and flags any tag or number the note does not have (that bullet starts
+  unticked). The user ticks what replaces the note. A replacing save sends
+  `previous`: refused if the note changed meanwhile, and the old text is appended
+  to `notes-replaced.jsonl` first.
 - **Nicknames** — **✎ Nickname** on an insider's card stores the name you know
   them by (a holding company's owner), in `nicknames.json` keyed by the filed name.
   Shown beside the filed name, never instead of it, and found by search. Links,
@@ -293,6 +300,7 @@ insight/
   store.py        dated snapshots -> one deduplicated store, folded incrementally
   aggregate.py    records -> company/insider views (+ in-memory access cache)
   notes.py        per-company user notes (EXCH:TICKER -> text) + insider nicknames
+  note_summary.py a long note -> a shorter suggestion, each bullet checked against it
   settings.py     theme preferences; separate from notify.json
   profiles.py     Chromium cache caps + pruning (keeps cookies/CAPTCHA)
   autostart.py    per-user 'open at login' entry, per OS convention

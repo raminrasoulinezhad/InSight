@@ -218,6 +218,32 @@ class TestNotes:
             assert e.code == 400
 
 
+class TestSummarize:
+    def test_a_short_note_is_not_sent_to_a_model(self, client: Client):
+        client.post("/api/notes", {"exchange": "TSE", "ticker": "ABC", "text": "• one\n• two"})
+        status, d = client.post("/api/notes/summarize", {"exchange": "TSE", "ticker": "ABC"})
+        assert status == 200 and d["ok"] is False and "fewer than 8" in d["msg"]
+
+    def test_a_long_note_comes_back_as_a_checked_suggestion(self, client: Client, monkeypatch):
+        from types import SimpleNamespace
+
+        from insight import llm
+
+        reply = '{"bullets": ["Drilling starts", "Target $9"]}'
+        fake = SimpleNamespace(
+            routes=[1], complete=lambda prompt, **kw: SimpleNamespace(text=reply)
+        )
+        monkeypatch.setattr(llm, "default_router", lambda: fake)
+        note = "\n".join(f"• point {i}" for i in range(8))
+        client.post("/api/notes", {"exchange": "TSE", "ticker": "ABC", "text": note})
+        status, d = client.post("/api/notes/summarize", {"exchange": "TSE", "ticker": "ABC"})
+        assert status == 200 and d["ok"] is True and d["previous"] == note
+        assert d["bullets"] == [
+            {"text": "Drilling starts", "warn": []},
+            {"text": "Target $9", "warn": ["number 9 is not in the note"]},
+        ]
+
+
 class TestNicknames:
     def test_round_trip_keyed_by_the_filed_name(self, client: Client):
         status, d = client.post(

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from insight import notes
@@ -71,3 +72,21 @@ def test_save_leaves_no_temp_file_behind(tmp_path: Path):
     p = tmp_path / "notes.json"
     notes.save_note(p, "TSE", "ATH", "• one")
     assert [f.name for f in tmp_path.iterdir()] == ["notes.json"]
+
+
+def test_replacing_a_note_keeps_the_old_text(tmp_path: Path):
+    p = tmp_path / "notes.json"
+    notes.save_note(p, "TSE", "ATH", "• one\n• two")
+    saved, _ = notes.save_note(p, "TSE", "ATH", "• short", previous="• one\n• two")
+    assert saved and notes.load_notes(p) == {"TSE:ATH": "• short"}
+    kept = [json.loads(x) for x in notes.replaced_file(p).read_text().splitlines()]
+    assert [(k["key"], k["text"]) for k in kept] == [("TSE:ATH", "• one\n• two")]
+
+
+def test_replacing_a_note_that_changed_meanwhile_is_refused(tmp_path: Path):
+    p = tmp_path / "notes.json"
+    notes.save_note(p, "TSE", "ATH", "• one\n• two\n• added by an interview")
+    saved, msg = notes.save_note(p, "TSE", "ATH", "• short", previous="• one\n• two")
+    assert not saved and "changed" in msg
+    assert notes.load_notes(p)["TSE:ATH"].endswith("added by an interview")
+    assert not notes.replaced_file(p).exists()

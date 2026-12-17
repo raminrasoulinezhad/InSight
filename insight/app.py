@@ -952,6 +952,37 @@ def _queue_interview(url: str, engine: str = "", model: str = "") -> dict:
         return dict(job)
 
 
+def _summarize_note(key: str, company: str) -> tuple[bool, dict]:
+    """A shorter version of one company's note, from the engine the Interviews tab uses.
+
+    Runs in the request's thread: one call, and the UI waits for it with the
+    dialog open. Every failure is a message, never a 500.
+    """
+    from . import note_summary
+    from .llm import default_router
+
+    note = notes.load_notes(paths.notes_file()).get(key, "")
+    if len(note_summary.bullets_of(note)) < note_summary.MIN_BULLETS:
+        return False, {"msg": f"This note has fewer than {note_summary.MIN_BULLETS} bullets."}
+    prefs = settings.load_settings(paths.settings_file())
+    engine = prefs["interview_engine"]
+    router: Any
+    try:
+        if engine == "free":
+            router = default_router()
+            if not router.routes:
+                return False, {"msg": "No AI key is turned on. Open Settings, then AI, add one."}
+        else:  # both Claude Code engines: summarising needs no lookups
+            from .claude_code import ClaudeCodeRouter, executable
+
+            if not executable():
+                return False, {"msg": "Claude Code is not installed here (no `claude` command)."}
+            router = ClaudeCodeRouter(prefs["claude_model"])
+        return True, {"previous": note, "bullets": note_summary.suggest(router, company, note)}
+    except Exception as e:
+        return False, {"msg": f"Could not summarize: {e}"}
+
+
 def _interview_engines() -> dict[str, dict[str, object]]:
     """Which engines can run on this computer, and what to do about one that
     cannot. Checked on every request, so installing Claude Code or adding a key
@@ -1371,10 +1402,20 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("exchange", ""),
                     body.get("ticker", ""),
                     body.get("text", ""),
+                    body.get("previous"),
                 )
                 self._send_json(200 if saved else 400, {"saved": saved, "msg": msg})
             except Exception as e:
                 self._send_json(400, {"saved": False, "msg": f"bad request: {e}"})
+        elif parsed.path == "/api/notes/summarize":
+            try:
+                body = self._read_json()
+                key = notes.note_key(body.get("exchange", ""), body.get("ticker", ""))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "msg": f"bad request: {e}"})
+                return
+            ok, out = _summarize_note(key, str(body.get("name") or key))
+            self._send_json(200, {"ok": True, **out} if ok else {"ok": False, "msg": out["msg"]})
         elif parsed.path == "/api/nicknames":
             try:
                 body = self._read_json()

@@ -44,6 +44,7 @@ RECORD_NAMES: tuple[str, ...] = (
     "companies.json",
     "delisted.json",
     "notes.json",
+    "notes-replaced.jsonl",
     "nicknames.json",
     "settings.json",
     "sedi_history.json",

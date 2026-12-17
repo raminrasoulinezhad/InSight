@@ -81,3 +81,24 @@ test("the note bar offers tidying only when something repeats", () => {
   assert.doesNotMatch(renderNote(c), /note-tidy/);
   delete STATE.notes["TSX:ABC"];
 });
+
+test("a summary shows the old note as − lines and the suggestion as ticked + lines", () => {
+  const html = ctx.renderSummary("• one\n• two",
+    [{ text: "kept", warn: [] }, { text: "made up 9", warn: ["number 9 is not in the note"] }],
+    new Set([0]));
+  assert.equal((html.match(/tidy-row drop/g) || []).length, 2);
+  assert.equal((html.match(/tidy-row add/g) || []).length, 2);
+  assert.match(html, /data-i="0" checked/);
+  assert.doesNotMatch(html, /data-i="1" checked/);
+  assert.match(html, /⚠ number 9 is not in the note/);
+});
+
+test("a note of 8 bullets offers a summary, one of 7 does not", () => {
+  const c = { exchange: "TSX", ticker: "ABC", issuer_name: "Abc Corp" };
+  const note = n => Array.from({ length: n }, (_, i) => `• distinct point number ${i}`).join("\n");
+  STATE.notes["TSX:ABC"] = note(8);
+  assert.match(renderNote(c), /note-sum/);
+  STATE.notes["TSX:ABC"] = note(7);
+  assert.doesNotMatch(renderNote(c), /note-sum/);
+  delete STATE.notes["TSX:ABC"];
+});

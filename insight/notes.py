@@ -24,6 +24,7 @@ import json
 import os
 import tempfile
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .paths import read_json
@@ -72,12 +73,19 @@ def _write_notes(path: Path, notes: dict[str, str]) -> None:
         raise
 
 
-def save_note(path: Path, exchange: str, ticker: str, text: str) -> tuple[bool, str]:
+def save_note(
+    path: Path, exchange: str, ticker: str, text: str, previous: str | None = None
+) -> tuple[bool, str]:
     """Set (or clear) one company's note. Returns (saved, message).
 
     Blank text removes the entry, so clearing a note in the UI leaves no
     residue. Text longer than MAX_NOTE_CHARS is rejected rather than silently
     truncated — losing the tail of someone's own writing is worse than an error.
+
+    `previous` is the note the user was looking at when they chose to replace it
+    (tidying, summarising). The save is refused if the note has changed since,
+    say an interview added bullets, and the replaced text is first appended to
+    `notes-replaced.jsonl` beside the notes: a summary drops bullets for good.
     """
     key = note_key(exchange, ticker)
     if key == ":":
@@ -88,12 +96,29 @@ def save_note(path: Path, exchange: str, ticker: str, text: str) -> tuple[bool, 
     body = text.strip()
     with _WRITE_LOCK:  # read-modify-write must be atomic against other requests
         notes = load_notes(path)
+        if previous is not None:
+            if notes.get(key, "") != previous.strip():
+                return False, "This note changed since you opened it. Look again first."
+            _keep_replaced(path, key, notes.get(key, ""))
         if body:
             notes[key] = body
         else:
             notes.pop(key, None)
         _write_notes(path, notes)
     return True, "Saved." if body else "Note cleared."
+
+
+def replaced_file(path: Path) -> Path:
+    return path.with_name("notes-replaced.jsonl")
+
+
+def _keep_replaced(path: Path, key: str, text: str) -> None:
+    """Append a note about to be replaced, so a regretted summary can be undone by hand."""
+    if not text:
+        return
+    line = {"time": datetime.now(UTC).isoformat(timespec="seconds"), "key": key, "text": text}
+    with replaced_file(path).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
 MAX_NICKNAME_CHARS = 100
