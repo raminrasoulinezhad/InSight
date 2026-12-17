@@ -159,3 +159,25 @@ class TestSearchRanking:
 
         monkeypatch.setattr(issuers.urllib.request, "urlopen", boom)
         assert issuers.search_issuers("  ") == []
+
+
+def test_adds_at_the_same_time_all_land_and_leave_no_temp_files(tmp_path):
+    # The server is threaded: two adds at once (search box, interview) once
+    # read the same file and the second save dropped the first company.
+    import threading
+
+    cfg = tmp_path / "companies.json"
+    cfg.write_text(json.dumps({"companies": []}))
+    start = threading.Barrier(20)
+
+    def add(i: int) -> None:
+        start.wait()
+        add_to_watchlist(cfg, {"name": f"Co {i}", "exchange": "TSE", "ticker": f"T{i}"})
+
+    threads = [threading.Thread(target=add, args=(i,)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(json.loads(cfg.read_text())["companies"]) == 20
+    assert [p.name for p in tmp_path.iterdir()] == ["companies.json"]

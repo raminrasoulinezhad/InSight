@@ -23,7 +23,10 @@ it later without touching the app or watchlist code.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
+import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -152,6 +155,25 @@ def search_issuers(name: str, limit: int = 15, country_first: str = "CA") -> lis
 # ---------- watchlist mutation ----------
 
 
+# Adding and removing are read-modify-write on one file, and the server is
+# threaded: without the lock two adds at once each save the list as they read
+# it, and one company is lost.
+_WATCHLIST_LOCK = threading.Lock()
+
+
+def _save_watchlist(config_path: Path, cfg: dict[str, Any]) -> None:
+    """Replace companies.json in one step (unique temp file, then rename), so a
+    crash mid-write can never leave a truncated watchlist."""
+    fd, tmp = tempfile.mkstemp(dir=config_path.parent, prefix=config_path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(cfg, indent=2) + "\n")
+        os.replace(tmp, config_path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def load_watchlist(config_path: Path) -> dict[str, Any]:
     cfg: dict[str, Any] = json.loads(config_path.read_text())
     return cfg
@@ -173,20 +195,21 @@ def add_to_watchlist(config_path: Path, candidate: dict[str, Any]) -> tuple[bool
     if not (name and exchange and ticker):
         return False, "candidate missing name/exchange/ticker"
 
-    cfg = load_watchlist(config_path)
-    if in_watchlist(cfg, exchange, ticker):
-        return False, f"{name} ({exchange}:{ticker}) is already on the watchlist"
+    with _WATCHLIST_LOCK:
+        cfg = load_watchlist(config_path)
+        if in_watchlist(cfg, exchange, ticker):
+            return False, f"{name} ({exchange}:{ticker}) is already on the watchlist"
 
-    cfg["companies"].append(
-        {
-            "name": name,
-            "exchange": exchange,
-            "ticker": ticker,
-            "country": candidate.get("country", ""),
-            "confirmed": True,
-        }
-    )
-    config_path.write_text(json.dumps(cfg, indent=2) + "\n")
+        cfg["companies"].append(
+            {
+                "name": name,
+                "exchange": exchange,
+                "ticker": ticker,
+                "country": candidate.get("country", ""),
+                "confirmed": True,
+            }
+        )
+        _save_watchlist(config_path, cfg)
     return True, f"Added {name} ({exchange}:{ticker})"
 
 
@@ -197,16 +220,21 @@ def remove_from_watchlist(config_path: Path, exchange: str, ticker: str) -> tupl
     if not (exchange and ticker):
         return False, "missing exchange/ticker"
 
-    cfg = load_watchlist(config_path)
-    key = candidate_key(exchange, ticker)
-    companies = cfg.get("companies", [])
-    removed = next(
-        (c for c in companies if candidate_key(c.get("exchange", ""), c.get("ticker", "")) == key),
-        None,
-    )
-    if removed is None:
-        return False, f"{exchange}:{ticker} is not on the watchlist"
+    with _WATCHLIST_LOCK:
+        cfg = load_watchlist(config_path)
+        key = candidate_key(exchange, ticker)
+        companies = cfg.get("companies", [])
+        removed = next(
+            (
+                c
+                for c in companies
+                if candidate_key(c.get("exchange", ""), c.get("ticker", "")) == key
+            ),
+            None,
+        )
+        if removed is None:
+            return False, f"{exchange}:{ticker} is not on the watchlist"
 
-    cfg["companies"] = [c for c in companies if c is not removed]
-    config_path.write_text(json.dumps(cfg, indent=2) + "\n")
+        cfg["companies"] = [c for c in companies if c is not removed]
+        _save_watchlist(config_path, cfg)
     return True, f"Removed {removed.get('name') or key}"
