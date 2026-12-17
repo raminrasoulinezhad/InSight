@@ -438,14 +438,8 @@ inside it.
   approves is what gets written even if the prompt changes underneath.
 
 
-### Planned, not yet built
-
-- **YouTube interview analysis.** Poll a few CEO-interview channels, fetch
-  transcripts, and have an LLM extract insight on watchlist companies. Both halves
-  were probed live and both are free: `youtube-transcript-api` for transcripts, and
-  a pool of free-tier LLM keys across providers. Phase 1 ships without any key. Plan
-  and open questions in
-  [`docs/youtube-interview-analysis.md`](docs/youtube-interview-analysis.md).
+The original plan, with the live feasibility numbers, is kept in
+[`docs/youtube-interview-analysis.md`](docs/youtube-interview-analysis.md).
 
 ---
 
@@ -758,6 +752,15 @@ visible.
 | `POST /api/notify/settings`, `/api/notify/test` | Channel setup, test send |
 | `POST,DELETE /api/watchlist`, `/api/alarms` | Add / remove |
 | `POST /api/refresh`, `GET /api/refresh/status` | Trigger a scrape; poll it for progress |
+| `GET /api/insider-finds` | Followed insiders' companies off the watchlist |
+| `GET,POST /api/nicknames` | Insider nicknames: read, set or clear |
+| `POST /api/notes/summarize` | Suggest a shorter version of a long note |
+| `GET,POST /api/stakes` | 13F filers and their quarter-end holdings |
+| `GET,POST /api/storage` | Where the records live; move them |
+| `GET,POST /api/ai` | Which LLM keys are on; token use |
+| `GET,POST,DELETE /api/interviews` | Queue a YouTube link, read or remove results |
+| `POST /api/interviews/preview`, `/apply`, `/add` | Review bullets, file them, add the company |
+| `GET /api/notifications` | What the last fetches sent |
 
 ### Scrape progress
 
@@ -944,12 +947,21 @@ insight/
   store.py            dated snapshots -> one deduplicated, incrementally folded store
   aggregate.py        records -> company / insider views (+ in-memory access cache)
   models.py           InsiderTransaction schema + parsing helpers
+  edgar.py            SEC EDGAR client + Form 4 parser (US companies; no browser)
+  finds.py            followed insiders' trades off the watchlist ("not on your list")
+  stakes.py           SEC 13F quarter-end holdings for filers added by name
+  storage.py          choose where the records live, and move them there safely
   notify.py           alarms + notifications (email / ntfy)
-  notes.py            per-company user notes
+  notes.py            per-company user notes + insider nicknames
+  note_summary.py     a long note -> a shorter suggestion, each bullet checked
+  interviews.py       YouTube transcript -> per-company bullets
+  llm.py              routes one LLM call across the free-tier keys turned on
+  ai.py               which LLM keys are on; keys typed in Settings stay local
+  claude_code.py      the user's `claude` CLI as an interview engine
   settings.py         theme preferences; kept apart from notify.json
   profiles.py         Chromium cache caps + pruning (keeps cookies / CAPTCHA)
   autostart.py        per-user 'open at login' entry, per OS convention
-  issuers.py          name -> issuer-candidate resolver (+ watchlist add)
+  issuers.py          name -> issuer-candidate resolver (+ watchlist add / remove)
   paths.py            per-user data / config / profile dirs (cross-platform)
   companies.default.json  seed watchlist, copied to the app folder on first run
   webui/index.html    the single-page UI
@@ -1048,9 +1060,10 @@ fix, 30 concurrent note saves left 2 notes.
 `.github/workflows/` runs on every push and PR:
 
 - ruff (check + format), mypy, pytest;
-- the Node UI suite — Node is installed explicitly, because the pytest bridge
-  *skips* when node is missing, and without that step the UI tests would quietly
-  stop running instead of failing;
+- the Node UI suite, through pytest's bridge (`tests/test_webui_js.py`). Node is
+  installed explicitly, and on CI (`CI` set) the bridge fails rather than skips
+  when node is missing, so the UI tests cannot quietly stop running;
+- `uv sync --locked`, so a `pyproject.toml` change without its `uv.lock` fails;
 - Chromium for the e2e tests, cached on the resolved Playwright version so the
   ~150 MB download happens once;
 - `gitleaks` over the full history, a server-side backstop to the pre-commit hook.

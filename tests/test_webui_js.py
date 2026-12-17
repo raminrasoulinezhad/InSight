@@ -14,11 +14,13 @@ the lockfile) against the actual shipped file.
 
 Running them from pytest keeps `uv run pytest` the single command that tells you
 whether the app is healthy. Node is not a hard requirement for working on the
-Python side, so this skips (loudly) when it is missing rather than failing.
+Python side, so this skips (loudly) when it is missing rather than failing,
+except on CI (`CI` is set), where a missing node must fail, not go quiet.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -28,7 +30,10 @@ import pytest
 WEBUI_TESTS = Path(__file__).parent / "webui"
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed — UI tests skipped")
+@pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"),
+    reason="node not installed — UI tests skipped",
+)
 def test_webui_javascript_suite():
     # Name the files rather than the folder: Node 22 treats a directory argument
     # as a module to load, not a place to look for tests, and fails outright.
