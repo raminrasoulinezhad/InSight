@@ -560,3 +560,19 @@ class TestTokenTotals:
         first = llm.token_totals()["x"]["since"]
         llm.count_tokens("x", 5, 2)
         assert llm.token_totals()["x"] == {"in": 15, "out": 5, "calls": 2, "since": first}
+
+
+def test_two_ledgers_on_one_file_add_up(tmp_path):
+    # An interview and a summary each run their own router, so their own
+    # ledger; the second save used to write over the first one's spend.
+    path = tmp_path / "llm_usage.json"
+    a, b = llm.Ledger(path), llm.Ledger(path)
+    a.record("groq", 10, 100)
+    b.record("groq", 20, 50)
+    a.save()
+    b.save()
+    a.record("groq", 5, 7)
+    a.save()
+    p = json.loads(path.read_text())["periods"]["groq"]
+    assert (p["day_tokens"], p["month_tokens"]) == (157, 157)
+    assert [x.name for x in tmp_path.iterdir()] == ["llm_usage.json"]

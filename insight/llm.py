@@ -146,31 +146,57 @@ class Ledger:
         self._periods: dict[str, dict[str, Any]] = {}
         self._cooldowns: dict[str, float] = {}
         self._disabled: dict[str, str] = {}
+        self._unsaved: list[tuple[str, int]] = []  # (route, total) since the last save
         self._load()
 
     # -- persistence -------------------------------------------------------
-    def _load(self) -> None:
+    def _load(self) -> bool:
         if not self._path or not self._path.exists():
-            return
+            return False
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
+            calls = {k: [tuple(c) for c in v] for k, v in raw.get("calls", {}).items()}
+            periods = dict(raw.get("periods", {}))
         except Exception:
-            return  # a corrupt ledger should cost budget accuracy, not the run
-        self._calls = {k: [tuple(c) for c in v] for k, v in raw.get("calls", {}).items()}
-        self._periods = raw.get("periods", {})
+            return False  # a corrupt ledger should cost budget accuracy, not the run
+        self._calls, self._periods = calls, periods
+        return True
 
     def save(self) -> None:
+        """Write the spend down. Each interview or summary has its own ledger,
+        so this re-reads the file and adds only what this one spent since its
+        last save: writing its whole copy would erase another's spend."""
         if not self._path:
             return
-        cutoff = self._now() - 60
-        self._calls = {k: [c for c in v if c[0] >= cutoff] for k, v in self._calls.items()}
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(
-                json.dumps({"calls": self._calls, "periods": self._periods}), encoding="utf-8"
-            )
-        except Exception:
-            pass  # never lose a completion over a ledger write
+        with _LEDGER_LOCK:
+            unsaved, self._unsaved = self._unsaved, []
+            mine = (dict(self._calls), dict(self._periods))
+            if self._load():
+                for name, total in unsaved:
+                    p = self._period(name)
+                    p["day_tokens"] += total
+                    p["month_tokens"] += total
+                for name, rows in mine[0].items():  # minute windows: keep both sets
+                    known = set(self._calls.get(name, []))
+                    self._calls[name] = self._calls.get(name, []) + [
+                        c for c in rows if c not in known
+                    ]
+            cutoff = self._now() - 60
+            self._calls = {k: [c for c in v if c[0] >= cutoff] for k, v in self._calls.items()}
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp = tempfile.mkstemp(
+                    dir=self._path.parent, prefix=self._path.name + ".", suffix=".tmp"
+                )
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump({"calls": self._calls, "periods": self._periods}, fh)
+                    os.replace(tmp, self._path)
+                except BaseException:
+                    Path(tmp).unlink(missing_ok=True)
+                    raise
+            except Exception:
+                pass  # never lose a completion over a ledger write
 
     # -- windows -----------------------------------------------------------
     def _recent(self, name: str) -> list[tuple[float, int, int]]:
@@ -200,6 +226,7 @@ class Ledger:
         p = self._period(name)
         p["day_tokens"] += total_tokens
         p["month_tokens"] += total_tokens
+        self._unsaved.append((name, total_tokens))
 
     def cool_down(self, name: str, seconds: float) -> None:
         self._cooldowns[name] = self._now() + seconds
@@ -523,6 +550,7 @@ def usage_file() -> Path:
 # month) and is rewritten whole by whichever router saves last.
 
 _TOKENS_LOCK = threading.Lock()
+_LEDGER_LOCK = threading.Lock()  # one writer of llm_usage.json at a time
 
 
 def tokens_file() -> Path:
