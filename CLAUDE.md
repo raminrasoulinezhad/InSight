@@ -203,7 +203,10 @@ reload, Python edits need an app restart.
   free-tier keys: it estimates the call, drops routes with no headroom, takes the
   cheapest, and falls through on refusal. A 429 is a cooldown; a 402/404 disables
   that route for the run. Spend is tracked on disk so a daily budget survives a
-  restart. Adding a provider is a config block, not code.
+  restart. Adding a provider is a config block, not code. Every answered call,
+  and every `claude -p` turn (`claude_code.call`), also adds its tokens in/out to
+  `token_usage.json` (`llm.count_tokens`), shown in Settings ▸ AI ▸ Token use.
+  `tests/conftest.py` points that file at tmp for every test.
 - **Secrets stay on this machine, records may travel.** AI keys (`ai.json`) and
   the email password (`notify-secrets.json`, split out of `notify.json`, which
   moves with the records into a possibly synced folder) live in the per-OS

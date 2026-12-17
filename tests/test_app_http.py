@@ -244,6 +244,15 @@ class TestSummarize:
         ]
 
 
+class TestTokenUse:
+    def test_the_ai_status_carries_the_token_totals(self, client: Client):
+        from insight import llm
+
+        llm.count_tokens("groq", 1200, 300)
+        totals = client.get("/api/ai")[1]["tokens"]
+        assert (totals["groq"]["in"], totals["groq"]["out"]) == (1200, 300)
+
+
 class TestNicknames:
     def test_round_trip_keyed_by_the_filed_name(self, client: Client):
         status, d = client.post(

@@ -1275,7 +1275,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/storage":
             self._send_json(200, storage.status())
         elif path == "/api/ai":
-            self._send_json(200, ai.public_status())
+            from .llm import token_totals
+
+            self._send_json(200, {**ai.public_status(), "tokens": token_totals()})
         elif path == "/api/autostart":
             self._send_json(200, autostart.status())
         elif path == "/api/notifications":

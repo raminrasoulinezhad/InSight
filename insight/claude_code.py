@@ -28,7 +28,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from .llm import Attempt, Completion
+from .llm import Attempt, Completion, count_tokens
 
 MODELS = ("sonnet", "opus", "haiku")
 _TIMEOUT = 900.0  # seconds; an agent reading a long Q&A and searching takes minutes
@@ -105,6 +105,7 @@ def call(
     if code != 0 or envelope.get("is_error"):
         why = str(envelope.get("result") or "").strip() or err.strip() or f"exit {code}"
         raise ClaudeCodeError(f"Claude Code failed: {why[:300]}")
+    count_tokens(f"claude-code ({model})", *_tokens(envelope))
     return envelope
 
 

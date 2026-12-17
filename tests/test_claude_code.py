@@ -149,3 +149,15 @@ class TestTheLookupCommand:
         assert interviews.main(["lookup", "Dara Gold", "--known", str(known)]) == 0
         out = json.loads(capsys.readouterr().out)
         assert out["Dara Gold"]["insight"][0]["ticker"] == "DORA"
+
+
+def test_every_claude_code_turn_is_counted_by_model():
+    from insight import llm
+
+    claude_code.ClaudeCodeRouter("opus", run=FakeClaude("{}")).complete("p")
+    assert llm.token_totals()["claude-code (opus)"] == {
+        "in": 15,
+        "out": 7,
+        "calls": 1,
+        "since": llm.token_totals()["claude-code (opus)"]["since"],
+    }

@@ -102,3 +102,14 @@ test("a note of 8 bullets offers a summary, one of 7 does not", () => {
   assert.doesNotMatch(renderNote(c), /note-sum/);
   delete STATE.notes["TSX:ABC"];
 });
+
+test("the token panel lists each user of tokens and their total", () => {
+  const html = ctx.tokensPanel({
+    "claude-code (sonnet)": { in: 1500, out: 200, calls: 2, since: "2026-12-16" },
+    groq: { in: 500, out: 100, calls: 1, since: "2026-12-10" },
+  });
+  assert.match(html, /since 2026-12-10/);
+  assert.match(html, /<td>groq<\/td>/);
+  assert.match(html, /<th>Total<\/th><th>2,000<\/th><th>300<\/th><th>3<\/th>/);
+  assert.match(ctx.tokensPanel({}), /No AI calls yet/);
+});

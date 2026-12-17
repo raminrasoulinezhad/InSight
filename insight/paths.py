@@ -54,6 +54,7 @@ RECORD_NAMES: tuple[str, ...] = (
     "notify.json",
     "notifications.log",
     "llm_usage.json",
+    "token_usage.json",
     "data",
     "cache",
     "sedi-pages",

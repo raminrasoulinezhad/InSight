@@ -380,6 +380,10 @@
   .tidy-text { flex:1 1 auto; min-width:0; }
   label.tidy-text { cursor:pointer; }
   .tidy-why { display:block; color:var(--muted); font-size:11px; }
+  table.tokens { width:100%; border-collapse:collapse; font-size:13px; margin-top:6px; }
+  table.tokens th, table.tokens td { padding:4px 8px; border-bottom:1px solid var(--line); text-align:right; }
+  table.tokens th:first-child, table.tokens td:first-child { text-align:left; }
+  table.tokens tfoot th { border-bottom:0; }
   #tidy-skip { background:transparent; color:var(--text); border:1px solid var(--line);
     border-radius:6px; padding:4px 12px; font-size:13px; cursor:pointer; }
   #tidy-skip.hidden { display:none; }
@@ -2865,6 +2869,25 @@ async function loadAi(){
 
 // One row per provider. The key field starts empty: a saved key is never sent
 // back to the page, only the last four characters, so a refresh cannot leak it.
+/* Tokens sent (in) and received (out) by every AI call InSight has made: free
+   keys by provider, Claude Code by model. Counted on this computer from the
+   providers' own figures, so a provider's dashboard is the final word. */
+function tokensPanel(tokens){
+  const rows = Object.entries(tokens || {}).sort(([a], [b]) => a.localeCompare(b));
+  const n = v => Number(v || 0).toLocaleString();
+  if (!rows.length) return `<div class="panel"><b>Token use</b>
+    <p class="settings-hint">No AI calls yet. Reading an interview or summarizing a note counts here.</p></div>`;
+  const sum = k => rows.reduce((t, [, r]) => t + Number(r[k] || 0), 0);
+  const since = rows.map(([, r]) => r.since).filter(Boolean).sort()[0];
+  return `<div class="panel"><b>Token use</b>
+    <p class="settings-hint">Everything InSight has sent to an AI (in) and received (out)${since ? ` since ${esc(since)}` : ""}.</p>
+    <table class="tokens"><thead><tr><th>Used by</th><th>In</th><th>Out</th><th>Calls</th></tr></thead>
+      <tbody>${rows.map(([name, r]) => `<tr><td>${esc(name)}</td><td>${n(r.in)}</td>
+        <td>${n(r.out)}</td><td>${n(r.calls)}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><th>Total</th><th>${n(sum("in"))}</th><th>${n(sum("out"))}</th><th>${n(sum("calls"))}</th></tr></tfoot>
+    </table></div>`;
+}
+
 function aiPage(){
   const a = STATE.ai;
   if (!a) return `<p class="settings-hint">Loading…</p>`;
@@ -2898,6 +2921,7 @@ function aiPage(){
       provider you tick, in order, and uses the first one that answers. A key
       you save here stays on this computer. It is not copied into the records
       folder. Leave the box empty to keep the key already saved.</p>
+    ${tokensPanel(a.tokens)}
     ${rows}
     <div class="panel">
       <b>Summarize long notes</b>

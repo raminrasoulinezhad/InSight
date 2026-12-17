@@ -545,3 +545,18 @@ class TestJsonModeAndTools:
         assert c.text == "{}"
         assert "response_format" in sent[0] and "tools" in sent[0]
         assert "response_format" not in sent[1] and "tools" not in sent[1]
+
+
+class TestTokenTotals:
+    def test_each_answered_call_adds_its_tokens_in_and_out(self):
+        r, _, _ = build([route("fast", "m-fast")], {"m-fast": ok()})
+        r.complete("hi")
+        r.complete("again")
+        row = llm.token_totals()["fast"]
+        assert (row["in"], row["out"], row["calls"]) == (200, 100, 2)  # 100 in + 50 out, twice
+
+    def test_totals_add_up_across_calls_and_keep_the_start_date(self):
+        llm.count_tokens("x", 10, 3)
+        first = llm.token_totals()["x"]["since"]
+        llm.count_tokens("x", 5, 2)
+        assert llm.token_totals()["x"] == {"in": 15, "out": 5, "calls": 2, "since": first}

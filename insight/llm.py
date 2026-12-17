@@ -33,6 +33,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -42,7 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .paths import app_dir
+from .paths import app_dir, read_json
 
 # A token is about four characters of English. Measured against a real 16.7 min
 # interview transcript: 17,952 characters, ~4,500 tokens. Deliberately a slight
@@ -383,6 +385,7 @@ class LLMRouter:
                 used_total = int(usage.get("total_tokens") or used_in + estimate_tokens(text))
                 self.ledger.record(route.name, used_in, used_total)
                 self.ledger.save()
+                count_tokens(route.name, used_in, used_total - used_in)
                 spent_in += used_in
                 spent_total += used_total
                 if wanted and run_tool is not None and rounds < max_tool_rounds:
@@ -512,6 +515,51 @@ def usage_file() -> Path:
     """Where spend is remembered between runs. Beside the other app state, not
     in the repo: it is per-machine bookkeeping, not configuration."""
     return app_dir() / "llm_usage.json"
+
+
+# ---------------------------------------------------------------------------
+# Token totals, for Settings: everything sent and received, per route, ever.
+# Apart from the ledger above, which only keeps what budgets need (a day, a
+# month) and is rewritten whole by whichever router saves last.
+
+_TOKENS_LOCK = threading.Lock()
+
+
+def tokens_file() -> Path:
+    return app_dir() / "token_usage.json"
+
+
+def count_tokens(route: str, input_tokens: int, output_tokens: int) -> None:
+    """Add one call to the running totals. Never raises: a count is not worth a reply."""
+    path = tokens_file()
+    try:
+        with _TOKENS_LOCK:  # the interview worker and a request thread can both count
+            raw = read_json(path)
+            data: dict[str, Any] = raw if isinstance(raw, dict) else {}
+            row = data.setdefault(
+                route,
+                {"in": 0, "out": 0, "calls": 0, "since": datetime.now(UTC).date().isoformat()},
+            )
+            row["in"] = int(row.get("in", 0)) + max(0, int(input_tokens))
+            row["out"] = int(row.get("out", 0)) + max(0, int(output_tokens))
+            row["calls"] = int(row.get("calls", 0)) + 1
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, indent=1)
+                os.replace(tmp, path)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+    except Exception:
+        pass
+
+
+def token_totals() -> dict[str, dict[str, Any]]:
+    """{route: {"in", "out", "calls", "since"}} as counted so far."""
+    raw = read_json(tokens_file())
+    return {k: v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
 
 
 # ---------------------------------------------------------------------------
