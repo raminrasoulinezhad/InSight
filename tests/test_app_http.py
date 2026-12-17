@@ -253,6 +253,29 @@ class TestTokenUse:
         assert (totals["groq"]["in"], totals["groq"]["out"]) == (1200, 300)
 
 
+class TestSummarizeADraft:
+    def test_a_draft_is_summarized_instead_of_the_saved_note(self, client, monkeypatch):
+        from types import SimpleNamespace
+
+        from insight import llm
+
+        seen = []
+
+        def complete(prompt, **kw):
+            seen.append(prompt)
+            return SimpleNamespace(text='{"bullets": ["short"]}')
+
+        monkeypatch.setattr(
+            llm, "default_router", lambda: SimpleNamespace(routes=[1], complete=complete)
+        )
+        draft = "\n".join(f"• draft point {i}" for i in range(8))
+        status, d = client.post(
+            "/api/notes/summarize", {"exchange": "TSE", "ticker": "ABC", "text": draft}
+        )
+        assert status == 200 and d["ok"] is True and d["previous"] == draft
+        assert "- draft point 7" in seen[0]
+
+
 class TestNicknames:
     def test_round_trip_keyed_by_the_filed_name(self, client: Client):
         status, d = client.post(
@@ -784,6 +807,60 @@ class TestInterviews:
         cfg = json.loads((tmp_path / "companies.json").read_text())
         assert "New Venture Ltd" in [c["name"] for c in cfg["companies"]]
         assert "[Rick Rule] Worth a look." in client.get("/api/notes")[1]["notes"]["TSXV:NEW"]
+
+    def test_a_preview_shows_the_note_today_and_the_new_bullets(self, client, tmp_path):
+        self.saved(tmp_path)
+        client.post("/api/notes", {"exchange": "TSE", "ticker": "ABC", "text": "• Mine."})
+        status, d = client.post(
+            "/api/interviews/preview", {"video_id": "vid123", "company": "ABC Corp"}
+        )
+        assert status == 200 and (d["exchange"], d["ticker"], d["existing"]) == (
+            "TSE",
+            "ABC",
+            "• Mine.",
+        )
+        assert d["bullets"] == ["[Rick Rule] Cheap.", "[Rick Rule] Execution superb."]
+
+    def test_a_reviewed_note_replaces_it_and_marks_the_interview(self, client, tmp_path):
+        self.saved(tmp_path)
+        client.post("/api/notes", {"exchange": "TSE", "ticker": "ABC", "text": "• Mine."})
+        status, d = client.post(
+            "/api/interviews/apply",
+            {
+                "video_id": "vid123",
+                "company": "ABC Corp",
+                "text": "• Mine.\n• [Rick Rule] Cheap.",
+                "previous": "• Mine.",
+            },
+        )
+        assert (status, d["saved"]) == (200, True)
+        assert client.get("/api/notes")[1]["notes"]["TSE:ABC"] == "• Mine.\n• [Rick Rule] Cheap."
+        assert client.get("/api/interviews")[1]["videos"][0]["companies"][0]["applied"] is True
+
+    def test_a_reviewed_note_is_refused_if_the_note_changed_meanwhile(self, client, tmp_path):
+        self.saved(tmp_path)
+        client.post("/api/notes", {"exchange": "TSE", "ticker": "ABC", "text": "• Mine, edited."})
+        status, d = client.post(
+            "/api/interviews/apply",
+            {"video_id": "vid123", "company": "ABC Corp", "text": "• x", "previous": "• Mine."},
+        )
+        assert status == 400 and d["saved"] is False
+        assert client.get("/api/interviews")[1]["videos"][0]["companies"][0]["applied"] is False
+
+    def test_a_suggestion_can_be_added_with_its_reviewed_comments(self, client, tmp_path):
+        self.saved(tmp_path)
+        body = {
+            "video_id": "vid123",
+            "company": "New Venture Ltd",
+            "name": "New Venture Ltd",
+            "exchange": "TSXV",
+            "ticker": "NEW",
+            "text": "• [Rick Rule] Worth a look, trimmed.",
+            "previous": "",
+        }
+        assert client.post("/api/interviews/add", body)[1]["added"] is True
+        note = client.get("/api/notes")[1]["notes"]["TSXV:NEW"]
+        assert note == "• [Rick Rule] Worth a look, trimmed."
 
     def test_an_interview_can_be_forgotten(self, client, tmp_path):
         self.saved(tmp_path)

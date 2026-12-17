@@ -113,3 +113,27 @@ test("the token panel lists each user of tokens and their total", () => {
   assert.match(html, /<th>Total<\/th><th>2,000<\/th><th>300<\/th><th>3<\/th>/);
   assert.match(ctx.tokensPanel({}), /No AI calls yet/);
 });
+
+test("an interview's new bullets list under the note, repeats flagged and unticked", () => {
+  const html = ctx.renderIncoming("• Drilling starts in March at Red Lake",
+    ["[Rick Rule - Mar 2026] Drilling starts in March at Red Lake", "[Rick Rule - Mar 2026] Cheap"],
+    new Set([1]));
+  assert.equal((html.match(/tidy-row add/g) || []).length, 2);
+  assert.match(html, /repeats line 1/);
+  assert.doesNotMatch(html, /data-i="0" checked/);
+  assert.match(html, /data-i="1" checked/);
+});
+
+test("a later new bullet that repeats an earlier new one is caught too", () => {
+  const m = ctx.repeatsEarlier(["• a note", "• Permit decision expected before year end",
+    "• Permit decision expected before year end"], 1);
+  assert.equal(JSON.stringify([...m]), "[[2,1]]");
+});
+
+test("a followed company in an interview links to the watchlist's listing of it", () => {
+  STATE.data = { companies: [{ issuer_name: "ABC Corp", exchange: "TSXV", ticker: "ABC" }] };
+  const html = ctx.ivCompanyLink({ name: "ABC Corp", exchange: "TSX", ticker: "ABC" });
+  assert.match(html, /class="xnav" data-exch="TSXV" data-ticker="ABC"/);
+  assert.match(html, /TSXV:ABC/);
+  STATE.data = null;
+});

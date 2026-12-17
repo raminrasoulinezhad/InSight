@@ -65,7 +65,11 @@ data services.
   and flags any tag or number the note does not have (that bullet starts
   unticked). The user ticks what replaces the note. A replacing save sends
   `previous`: refused if the note changed meanwhile, and the old text is appended
-  to `notes-replaced.jsonl` first.
+  to `notes-replaced.jsonl` first. Interview bullets go through the same dialog
+  before they are filed: **+ Add comments** / **+ Add company & comments** shows
+  the note today plus each new bullet ticked (one repeating a line above starts
+  unticked), with **✨ Summarize with the note** once the total reaches 8
+  (`/api/interviews/preview`, then apply/add with the reviewed `text`).
 - **Nicknames** — **✎ Nickname** on an insider's card stores the name you know
   them by (a holding company's owner), in `nicknames.json` keyed by the filed name.
   Shown beside the filed name, never instead of it, and found by search. Links,

@@ -507,3 +507,44 @@ def test_settings_run_summarizes_long_notes_one_company_at_a_time(
     page.wait_for_selector("#tidy.hidden", state="attached")
     saved = json.loads((tmp_path / "notes.json").read_text(encoding="utf-8"))
     assert saved == {"TSE:ABC": "• Drilling starts in Q2", "TSE:XYZ": long_note}
+
+
+def test_interview_comments_are_reviewed_before_they_join_the_note(page, tmp_path: Path) -> None:
+    """A new bullet repeating the note starts unticked; only the ticked one is added."""
+    from insight import interviews
+
+    note = "• Drilling starts in March at Red Lake"
+    (tmp_path / "notes.json").write_text(json.dumps({"TSE:ABC": note}), encoding="utf-8")
+    interviews.save_extraction(
+        {
+            "video_id": "vid123",
+            "title": "On gold",
+            "speaker": "Rick Rule",
+            "companies": [
+                {
+                    "name": "ABC Corp",
+                    "matched_name": "ABC Corp",
+                    "exchange": "TSE",
+                    "ticker": "ABC",
+                    "on_watchlist": True,
+                    "bullets": [
+                        "[Rick Rule] Drilling starts in March at Red Lake",
+                        "[Rick Rule] Cheap at these levels",
+                    ],
+                }
+            ],
+        },
+        tmp_path / "interviews.json",
+    )
+    page.click("#tabs button[data-view='interviews']")
+    page.click(".iv-apply")
+    page.wait_for_selector(".tidy-row.add")
+    assert not page.is_checked(".tidy-pick[data-i='0']")  # repeats line 1
+    assert page.is_checked(".tidy-pick[data-i='1']")
+    page.click("#tidy-apply")
+    page.wait_for_selector(".iv-applied")
+    saved = json.loads((tmp_path / "notes.json").read_text(encoding="utf-8"))
+    assert saved["TSE:ABC"] == f"{note}\n• [Rick Rule] Cheap at these levels"
+    page.click(".iv-co-name .xnav")  # the company name opens it
+    page.wait_for_selector(".company .ticker")
+    assert page.locator(".company .ticker").first.inner_text() == "TSE:ABC"

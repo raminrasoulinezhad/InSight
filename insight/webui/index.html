@@ -384,7 +384,8 @@
   table.tokens th, table.tokens td { padding:4px 8px; border-bottom:1px solid var(--line); text-align:right; }
   table.tokens th:first-child, table.tokens td:first-child { text-align:left; }
   table.tokens tfoot th { border-bottom:0; }
-  #tidy-skip { background:transparent; color:var(--text); border:1px solid var(--line);
+  #tidy-sum.hidden { display:none; }
+  #tidy-sum, #tidy-skip { background:transparent; color:var(--text); border:1px solid var(--line);
     border-radius:6px; padding:4px 12px; font-size:13px; cursor:pointer; }
   #tidy-skip.hidden { display:none; }
   .tidy-row.add { border-left-color:var(--buy); }
@@ -671,24 +672,6 @@
   </div>
 </div>
 
-<div class="modal hidden" id="suggest">
-  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="suggest-title">
-    <div class="modal-head">
-      <h2 id="suggest-title">Company</h2>
-      <button class="modal-x" id="suggest-close" title="Close (Esc)">✕ Close</button>
-    </div>
-    <div class="modal-body">
-      <p class="hint" id="suggest-sub"></p>
-      <p class="hint">These comments will be filed against the company once it is added.
-         They are what the speaker said, not fact.</p>
-      <ul class="iv-bullets" id="suggest-bullets"></ul>
-      <div class="iv-actions">
-        <button class="primary" id="suggest-add">+ Add to watchlist with these comments</button>
-      </div>
-    </div>
-  </div>
-</div>
-
 <div class="modal hidden" id="tidy">
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tidy-title">
     <div class="modal-head">
@@ -699,6 +682,7 @@
       <div id="tidy-body"></div>
       <div class="iv-actions">
         <button class="primary" id="tidy-apply" disabled>Remove</button>
+        <button class="hidden" id="tidy-sum" title="Ask the AI engine (chosen on the Interviews tab) to condense the note and the ticked new bullets together. You confirm every bullet.">✨ Summarize with the note</button>
         <button class="hidden" id="tidy-skip">Keep the note as it is</button>
       </div>
     </div>
@@ -989,6 +973,76 @@ function renderSummary(text, proposal, picked){
     <ol class="tidy-diff">${old}</ol><ol class="tidy-diff">${add}</ol>`;
 }
 
+/* Of `lines`, each one from index `from` on that repeats an earlier line, as
+   {index: earlier index}. For an interview's new bullets against the note. */
+function repeatsEarlier(lines, from){
+  const words = lines.map(pointWords), plain = lines.map(pointText), out = new Map();
+  for (let j = from; j < lines.length; j++)
+    for (let i = 0; i < j; i++)
+      if (plain[i] === plain[j] || samePoint(words[i], words[j])){ out.set(j, i); break; }
+  return out;
+}
+
+/* An interview's bullets on their way into a note: the note as it is now,
+   then each new bullet as a "+" line with a box. One that repeats a line
+   above starts unticked and says which. */
+function renderIncoming(existing, incoming, picked){
+  const old = noteLines(existing), all = old.concat(incoming.map(stripBullet));
+  const rep = repeatsEarlier(all, old.length);
+  const rows = all.map((l, k) => {
+    const n = k + 1;
+    if (k < old.length) return `<li class="tidy-row"><span class="tidy-n">${n}</span>
+      <span class="tidy-mark"> </span><span class="tidy-text">${esc(l)}</span></li>`;
+    const i = k - old.length, on = picked.has(i);
+    return `<li class="tidy-row add${on ? " on" : ""}"><span class="tidy-n">${n}</span>
+      <span class="tidy-mark">+</span>
+      <label class="tidy-text"><input type="checkbox" class="tidy-pick" data-i="${i}"${on ? " checked" : ""}>
+        <span>${esc(l)}</span>
+        ${rep.has(k) ? `<span class="tidy-why">repeats line ${rep.get(k) + 1}</span>` : ""}
+      </label></li>`;
+  }).join("");
+  return `<p class="hint">${old.length ? "The note as it is now, then the" : "The"} new bullets (+).
+      Untick any you do not want; one that repeats a line above starts unticked.</p>
+    <ol class="tidy-diff">${rows}</ol>`;
+}
+
+// The note an incoming review would save: today's note plus the ticked bullets.
+const incomingText = t => noteLines(t.stored).concat(
+  t.incoming.filter((_, i) => t.picked.has(i)).map(stripBullet)).map(l => BULLET + l).join("\n");
+
+// "+ Add comments" / "+ Add company & comments" on the Interviews tab.
+async function openIncoming(videoId, company, add){
+  const v = (STATE.interviews || []).find(x => x.video_id === videoId);
+  const c = v && (v.companies || []).find(x => x.name === company);
+  if (!c) return;
+  let d;
+  try {
+    d = await (await fetch("/api/interviews/preview", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({video_id: videoId, company})
+    })).json();
+  } catch(e){ toast("Could not reach the app: " + e.message); return; }
+  if (!d.ok){ toast(d.msg || "Could not open these comments."); return; }
+  const all = noteLines(d.existing).concat(d.bullets.map(stripBullet));
+  const rep = repeatsEarlier(all, noteLines(d.existing).length);
+  const picked = new Set(d.bullets.map((_, i) => i).filter(i => !rep.has(i + all.length - d.bullets.length)));
+  STATE.tidyTotal = 1;
+  openTidy({nk: noteKey(d.exchange, d.ticker), exch: d.exchange, ticker: d.ticker, name: c.name},
+    "incoming", [], {text: d.existing, stored: d.existing, incoming: d.bullets, picked,
+      submit: {videoId, company, add: add ? {name: c.name, exchange: c.exchange, ticker: c.ticker} : null}});
+}
+
+// Summarize the note together with the ticked new bullets, before anything is saved.
+function summarizeIncoming(){
+  const t = STATE.tidy; if (!t || t.mode !== "incoming") return;
+  const back = {...t, picked: new Set(t.picked)};
+  Object.assign(t, {mode: "summary", text: incomingText(t), proposal: [], picked: new Set(),
+                    loading: true, error: null, back});
+  document.getElementById("tidy-title").textContent = "Summarize: " + t.name;
+  paintTidy();
+  fetchSummary(t);
+}
+
 const companyNameOf = key => {
   const c = ((STATE.data || {}).companies || []).find(x => noteKey(x.exchange, x.ticker) === key);
   return c ? c.issuer_name : key;
@@ -1001,13 +1055,15 @@ const longNotes = () => Object.keys(STATE.notes)
   .map(k => { const [exch, ticker] = k.split(":"); return {nk:k, exch, ticker, name: companyNameOf(k)}; });
 const SUMMARY_MIN = 8;   // matches note_summary.MIN_BULLETS
 
-function openTidy(ds, mode = "repeats", queue = []){
+function openTidy(ds, mode = "repeats", queue = [], extra = {}){
   const text = STATE.notes[ds.nk] || "";
   STATE.tidy = {key: ds.nk, exch: ds.exch, ticker: ds.ticker, name: ds.name || ds.nk,
-                text, mode, queue, picked: new Set(), proposal: [], loading: mode === "summary"};
+                text, mode, queue, picked: new Set(), proposal: [], loading: mode === "summary", ...extra};
   const of = STATE.tidyTotal > 1 ? ` (${STATE.tidyTotal - queue.length} of ${STATE.tidyTotal})` : "";
+  const add = STATE.tidy.submit && STATE.tidy.submit.add;
   document.getElementById("tidy-title").textContent =
-    (mode === "summary" ? "Summarize: " : "Repeated points: ") + STATE.tidy.name + of;
+    (mode === "summary" ? "Summarize: " : mode === "repeats" ? "Repeated points: "
+      : add ? "Add to your watchlist: " : "Add comments: ") + STATE.tidy.name + of;
   paintTidy();
   document.getElementById("tidy").classList.remove("hidden");
   document.getElementById("tidy-close").focus();
@@ -1026,7 +1082,9 @@ async function fetchSummary(t){
   try {
     d = await (await fetch("/api/notes/summarize", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({exchange: t.exch, ticker: t.ticker, name: t.name})
+      // A draft under review is sent; otherwise the server reads the saved note.
+      body: JSON.stringify({exchange: t.exch, ticker: t.ticker, name: t.name,
+                            text: t.back ? t.text : undefined})
     })).json();
   } catch(e){ d = {ok:false, msg: "Could not reach the app: " + e.message}; }
   if (STATE.tidy !== t) return;              // skipped or closed while it ran
@@ -1041,18 +1099,25 @@ async function fetchSummary(t){
 function paintTidy(){
   const t = STATE.tidy;
   const sum = t.mode === "summary";
+  const inc = t.mode === "incoming";
   document.getElementById("tidy-body").innerHTML =
-    !sum ? renderTidy(t.text, t.picked)
+    inc ? renderIncoming(t.stored, t.incoming, t.picked)
+    : !sum ? renderTidy(t.text, t.picked)
     : t.loading ? `<p class="hint">Summarizing ${esc(t.name)}… this can take a minute.</p>`
     : t.error ? `<p class="hint">⚠ ${esc(t.error)}</p>`
     : renderSummary(t.text, t.proposal, t.picked);
   const go = document.getElementById("tidy-apply"), n = t.picked.size;
   go.disabled = !n;
-  go.textContent = sum ? (n ? `Replace note with ${n} ${n === 1 ? "bullet" : "bullets"}` : "Replace note")
-    : (n ? `Remove ${n} ${n === 1 ? "bullet" : "bullets"}` : "Remove");
+  const bl = `${n} ${n === 1 ? "bullet" : "bullets"}`;
+  go.textContent = inc ? (t.submit.add ? `Add company with ${bl}` : `Add ${bl}`)
+    : sum ? (n ? `${t.back ? "Save" : "Replace"} note with ${bl}` : "Replace note")
+    : (n ? `Remove ${bl}` : "Remove");
   const skip = document.getElementById("tidy-skip");
   skip.classList.toggle("hidden", !sum);
-  skip.textContent = t.queue.length ? "Keep this note, next company" : "Keep the note as it is";
+  skip.textContent = t.back ? "Back to the new bullets"
+    : t.queue.length ? "Keep this note, next company" : "Keep the note as it is";
+  const sumBtn = document.getElementById("tidy-sum");
+  sumBtn.classList.toggle("hidden", !(inc && noteLines(t.stored).length + n >= SUMMARY_MIN));
 }
 
 function closeTidy(){
@@ -1063,6 +1128,12 @@ function tidyOpen(){ return !document.getElementById("tidy").classList.contains(
 
 // Next company of a Settings run, or done.
 function nextTidy(){
+  if (STATE.tidy && STATE.tidy.back){         // from a summary back to the review it came from
+    STATE.tidy = STATE.tidy.back;
+    document.getElementById("tidy-title").textContent =
+      (STATE.tidy.submit.add ? "Add to your watchlist: " : "Add comments: ") + STATE.tidy.name;
+    paintTidy(); return;
+  }
   const q = STATE.tidy ? STATE.tidy.queue : [];
   if (q.length) openTidy(q[0], "summary", q.slice(1));
   else { closeTidy(); render(); }
@@ -1070,22 +1141,30 @@ function nextTidy(){
 
 async function applyTidy(){
   const t = STATE.tidy; if (!t || !t.picked.size) return;
-  const kept = t.mode === "summary"
-    ? t.proposal.filter((_, i) => t.picked.has(i)).map(b => stripBullet(b.text))
+  const kept = t.mode === "incoming" ? noteLines(incomingText(t))
+    : t.mode === "summary" ? t.proposal.filter((_, i) => t.picked.has(i)).map(b => stripBullet(b.text))
     : noteLines(t.text).filter((_, i) => !t.picked.has(i));
   const text = kept.map(l => BULLET + l).join("\n");
+  // `previous`: the server refuses if the note changed since (an interview
+  // may have added bullets) and keeps the replaced text. Under review, it is
+  // the saved note, not the draft shown.
+  const previous = t.stored !== undefined ? t.stored : t.text;
+  const s = t.submit;
+  const url = !s ? "/api/notes" : s.add ? "/api/interviews/add" : "/api/interviews/apply";
+  const body = !s ? {exchange: t.exch, ticker: t.ticker, text, previous}
+    : {video_id: s.videoId, company: s.company, text, previous, ...(s.add || {})};
   try {
-    // `previous`: the server refuses if the note changed since (an interview
-    // may have added bullets) and keeps the replaced text.
-    const r = await fetch("/api/notes", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({exchange: t.exch, ticker: t.ticker, text, previous: t.text})
+    const r = await fetch(url, {
+      method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)
     });
     const d = await r.json();
-    if (!d.saved){ toast(d.msg || "Note not saved."); return; }
-    toast(t.mode === "summary" ? `${t.name}: note replaced.`
+    if (!(s && s.add ? d.added : d.saved)){ toast(d.msg || "Note not saved."); return; }
+    toast(s ? (s.add ? `${t.name} added with its comments.` : `${t.name}: comments added.`)
+      : t.mode === "summary" ? `${t.name}: note replaced.`
       : `Removed ${t.picked.size} repeated ${t.picked.size === 1 ? "bullet" : "bullets"}.`);
-    if (text) STATE.notes[t.key] = text; else delete STATE.notes[t.key];
+    if (s){ STATE.tidy.back = null; await Promise.all([loadInterviews(), loadNotes()]); }
+    else if (text) STATE.notes[t.key] = text; else delete STATE.notes[t.key];
+    if (s && s.add) STATE.data = null;        // the Companies tab gains a company
     nextTidy();
   } catch(e){ toast("Note save failed: " + e.message); }
 }
@@ -2093,7 +2172,7 @@ function renderInterviews(){
            vids.filter(v => (v.companies||[]).some(c => c.on_watchlist)).length, "touch your watchlist");
   document.getElementById("datameta").textContent = "interviews you have added";
   document.getElementById("foot").textContent =
-    "Bullets are what the speaker said, not fact. Adding one appends it to that company's notes.";
+    "Bullets are what the speaker said, not fact. Adding them opens a review first: drop repeats, or summarize them with the note.";
 
   const eng = STATE.ivEngine;
   const opt = (value, label, current, can) => {
@@ -2233,6 +2312,14 @@ function ivClock(t){
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
+// A followed company's name opens it on the Companies tab. The watchlist's
+// exchange code wins (TSE vs TSXV), or the jump would land on nothing.
+function ivCompanyLink(c){
+  const w = ((STATE.data || {}).companies || []).find(x =>
+    x.issuer_name === (c.matched_name || c.name) || (c.ticker && x.ticker === c.ticker));
+  return coLink(w ? w.exchange : c.exchange, w ? w.ticker : c.ticker, c.name);
+}
+
 function companyBlock(v, c, suggested){
   const tag = [c.exchange, c.ticker].filter(Boolean).join(":");
   const heard = c.heard_as && c.heard_as !== c.name ? ` <span class="iv-heard">heard as “${esc(c.heard_as)}”</span>` : "";
@@ -2246,7 +2333,8 @@ function companyBlock(v, c, suggested){
       : `<button class="iv-apply" data-video="${esc(v.video_id)}" data-company="${esc(c.name)}">
            + Add comments to notes</button>`;
   return `<div class="iv-co">
-    <div class="iv-co-name">${esc(c.name)}${tag ? ` <span class="iv-heard">${esc(tag)}</span>` : ""}${heard}${label}${ivExtras(c)}</div>
+    <div class="iv-co-name">${suggested ? esc(c.name) + (tag ? ` <span class="iv-heard">${esc(tag)}</span>` : "")
+      : ivCompanyLink(c)}${heard}${label}${ivExtras(c)}</div>
     <ul class="iv-bullets">${(c.bullets || []).map(b => `<li>${esc(b)}</li>`).join("")}</ul>
     <div class="iv-actions">${btn}</div>
   </div>`;
@@ -2266,9 +2354,10 @@ function wireInterviews(){
     await fetch("/api/interviews?video=" + encodeURIComponent(b.dataset.video), {method:"DELETE"});
     await loadInterviews(); render();
   }));
-  document.querySelectorAll(".iv-apply").forEach(b => b.addEventListener("click", () => applyBullets(b)));
+  document.querySelectorAll(".iv-apply").forEach(b =>
+    b.addEventListener("click", () => openIncoming(b.dataset.video, b.dataset.company, false)));
   document.querySelectorAll(".iv-suggest-btn").forEach(b =>
-    b.addEventListener("click", () => openSuggest(b.dataset.video, b.dataset.company)));
+    b.addEventListener("click", () => openIncoming(b.dataset.video, b.dataset.company, true)));
 }
 
 async function startInterview(url){
@@ -2317,54 +2406,6 @@ function ivRedraw(){
   render();
   const again = document.getElementById("iv-url");
   if (again){ again.value = typed; if (focused) again.focus(); }
-}
-
-async function applyBullets(btn){
-  const r = await fetch("/api/interviews/apply", {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({video_id: btn.dataset.video, company: btn.dataset.company})
-  });
-  const d = await r.json();
-  toast(d.msg || (d.saved ? "Added to notes." : "Could not add."));
-  if (d.saved){ await Promise.all([loadInterviews(), loadNotes()]); render(); }
-}
-
-/* The suggestion dialog: name and comments as extracted, so the decision is
-   made looking at what would actually be written, not a summary of it. */
-function openSuggest(videoId, company){
-  const v = (STATE.interviews || []).find(x => x.video_id === videoId);
-  const c = v && (v.companies || []).find(x => x.name === company);
-  if (!c) return;
-  STATE.suggest = {videoId, company};
-  document.getElementById("suggest-title").textContent = c.name;
-  document.getElementById("suggest-sub").textContent =
-    [c.exchange, c.ticker].filter(Boolean).join(":") + (v.speaker ? ` · from ${v.speaker}` : "");
-  document.getElementById("suggest-bullets").innerHTML =
-    (c.bullets || []).map(b => `<li>${esc(b)}</li>`).join("");
-  const dlg = document.getElementById("suggest");
-  dlg.classList.remove("hidden");
-  document.getElementById("suggest-add").focus();
-}
-
-function closeSuggest(){ document.getElementById("suggest").classList.add("hidden"); }
-function suggestOpen(){ return !document.getElementById("suggest").classList.contains("hidden"); }
-
-async function confirmSuggest(){
-  const s = STATE.suggest; if (!s) return;
-  const v = (STATE.interviews || []).find(x => x.video_id === s.videoId);
-  const c = v && (v.companies || []).find(x => x.name === s.company);
-  if (!c) return;
-  const r = await fetch("/api/interviews/add", {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({
-      video_id: s.videoId, company: s.company,
-      name: c.name, exchange: c.exchange, ticker: c.ticker
-    })
-  });
-  const d = await r.json();
-  toast(d.msg || (d.added ? "Added." : "Could not add."));
-  closeSuggest();
-  if (d.added){ await Promise.all([loadInterviews(), loadNotes()]); render(); }
 }
 
 async function loadInterviews(){
@@ -3778,6 +3819,7 @@ document.getElementById("settings").addEventListener("click", e => {
 document.getElementById("tidy-close").addEventListener("click", closeTidy);
 document.getElementById("tidy-apply").addEventListener("click", applyTidy);
 document.getElementById("tidy-skip").addEventListener("click", nextTidy);
+document.getElementById("tidy-sum").addEventListener("click", summarizeIncoming);
 document.getElementById("tidy").addEventListener("click", e => {
   if (e.target.id === "tidy") closeTidy();
 });
@@ -3791,11 +3833,6 @@ document.getElementById("tidy").addEventListener("change", e => {
   if (again) again.focus();   // repainting must not throw keyboard users back to the top
 });
 
-document.getElementById("suggest-close").addEventListener("click", closeSuggest);
-document.getElementById("suggest-add").addEventListener("click", confirmSuggest);
-document.getElementById("suggest").addEventListener("click", e => {
-  if (e.target.id === "suggest") closeSuggest();
-});
 
 document.getElementById("insider-find-close")
   .addEventListener("click", closeInsiderFind);
@@ -3809,11 +3846,6 @@ document.addEventListener("keydown", e => {
   if (tidyOpen()){
     if (e.key === "Escape"){ closeTidy(); return; }
     trapFocus(e, "tidy");
-    return;   // the dialog owns the keyboard while it is up
-  }
-  if (suggestOpen()){
-    if (e.key === "Escape"){ closeSuggest(); return; }
-    trapFocus(e, "suggest");
     return;   // the dialog owns the keyboard while it is up
   }
   if (insiderFindOpen()){

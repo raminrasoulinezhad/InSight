@@ -952,8 +952,11 @@ def _queue_interview(url: str, engine: str = "", model: str = "") -> dict:
         return dict(job)
 
 
-def _summarize_note(key: str, company: str) -> tuple[bool, dict]:
+def _summarize_note(key: str, company: str, draft: str | None = None) -> tuple[bool, dict]:
     """A shorter version of one company's note, from the engine the Interviews tab uses.
+
+    `draft` is a note not saved yet (the note plus an interview's new bullets,
+    under review); without it, the saved note is summarized.
 
     Runs in the request's thread: one call, and the UI waits for it with the
     dialog open. Every failure is a message, never a 500.
@@ -961,7 +964,7 @@ def _summarize_note(key: str, company: str) -> tuple[bool, dict]:
     from . import note_summary
     from .llm import default_router
 
-    note = notes.load_notes(paths.notes_file()).get(key, "")
+    note = draft if draft is not None else notes.load_notes(paths.notes_file()).get(key, "")
     if len(note_summary.bullets_of(note)) < note_summary.MIN_BULLETS:
         return False, {"msg": f"This note has fewer than {note_summary.MIN_BULLETS} bullets."}
     prefs = settings.load_settings(paths.settings_file())
@@ -1097,40 +1100,70 @@ def _do_interview(job: dict) -> None:
         say(state="failed", message=f"{type(e).__name__}: {e}")
 
 
-def _apply_bullets(video_id: str, company: str) -> tuple[bool, str]:
-    """Append one company's interview bullets to its notes.
-
-    Appended, never replacing: the notes are the user's own writing, and an
-    interview is one more voice in them rather than the last word.
-    """
+def _mention(video_id: str, company: str) -> dict | None:
+    """One company's entry in a saved interview, or None."""
     for row in interviews.load_saved():
-        if row.get("video_id") != video_id:
-            continue
-        for c in row.get("companies") or []:
-            if c.get("name") != company:
-                continue
-            bullets = [str(b) for b in (c.get("bullets") or [])]
-            if not bullets:
-                return False, "nothing to add"
-            exchange, ticker = c.get("exchange", ""), c.get("ticker", "")
-            if c.get("matched_name"):
-                # The watchlist entry is the authority on where the note goes.
-                for w in interviews.load_watchlist(CONFIG):
-                    if w.get("name") == c["matched_name"]:
-                        exchange, ticker = w.get("exchange", ""), w.get("ticker", "")
-                        break
-            if not (exchange and ticker):
-                return False, "no exchange/ticker to file this under"
-            existing = notes.load_notes(paths.notes_file()).get(
-                notes.note_key(exchange, ticker), ""
-            )
-            fresh = [b for b in bullets if b not in existing]
-            text = (existing.rstrip() + "\n" if existing.strip() else "") + "\n".join(fresh)
-            saved, msg = notes.save_note(paths.notes_file(), exchange, ticker, text)
-            if saved:
-                interviews.mark_applied(video_id, company)
-            return saved, msg
-    return False, "interview or company not found"
+        if row.get("video_id") == video_id:
+            for c in row.get("companies") or []:
+                if c.get("name") == company:
+                    return c
+    return None
+
+
+def _note_target(c: dict) -> tuple[str, str]:
+    """Where a mention's bullets are filed: the watchlist entry it matched, if any."""
+    exchange, ticker = c.get("exchange", ""), c.get("ticker", "")
+    if c.get("matched_name"):
+        # The watchlist entry is the authority on where the note goes.
+        for w in interviews.load_watchlist(CONFIG):
+            if w.get("name") == c["matched_name"]:
+                return w.get("exchange", ""), w.get("ticker", "")
+    return exchange, ticker
+
+
+def _preview_bullets(video_id: str, company: str) -> tuple[bool, dict]:
+    """What adding would start from: the company's note today and the new bullets,
+    for the UI to review (drop repeats, summarize) before anything is written."""
+    c = _mention(video_id, company)
+    if c is None:
+        return False, {"msg": "interview or company not found"}
+    exchange, ticker = _note_target(c)
+    if not (exchange and ticker):
+        return False, {"msg": "no exchange/ticker to file this under"}
+    existing = notes.load_notes(paths.notes_file()).get(notes.note_key(exchange, ticker), "")
+    bullets = [str(b) for b in (c.get("bullets") or [])]
+    return True, {"exchange": exchange, "ticker": ticker, "existing": existing, "bullets": bullets}
+
+
+def _apply_bullets(
+    video_id: str, company: str, text: str | None = None, previous: str | None = None
+) -> tuple[bool, str]:
+    """File one company's interview bullets in its notes.
+
+    Without `text`, appended, never replacing: the notes are the user's own
+    writing, and an interview is one more voice in them rather than the last
+    word. With `text`, the note as the user reviewed and confirmed it (repeats
+    dropped, maybe summarized) replaces it, guarded by `previous` like any
+    replacing save.
+    """
+    c = _mention(video_id, company)
+    if c is None:
+        return False, "interview or company not found"
+    bullets = [str(b) for b in (c.get("bullets") or [])]
+    if not bullets:
+        return False, "nothing to add"
+    exchange, ticker = _note_target(c)
+    if not (exchange and ticker):
+        return False, "no exchange/ticker to file this under"
+    if text is None:
+        existing = notes.load_notes(paths.notes_file()).get(notes.note_key(exchange, ticker), "")
+        fresh = [b for b in bullets if b not in existing]
+        text = (existing.rstrip() + "\n" if existing.strip() else "") + "\n".join(fresh)
+        previous = None
+    saved, msg = notes.save_note(paths.notes_file(), exchange, ticker, text, previous)
+    if saved:
+        interviews.mark_applied(video_id, company)
+    return saved, msg
 
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -1369,9 +1402,21 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json()
                 ok, msg = _apply_bullets(
-                    str(body.get("video_id", "")), str(body.get("company", ""))
+                    str(body.get("video_id", "")),
+                    str(body.get("company", "")),
+                    body.get("text"),
+                    body.get("previous"),
                 )
                 self._send_json(200 if ok else 400, {"saved": ok, "msg": msg})
+            except Exception as e:
+                self._send_json(400, {"saved": False, "msg": f"bad request: {e}"})
+        elif parsed.path == "/api/interviews/preview":
+            try:
+                body = self._read_json()
+                ok, out = _preview_bullets(
+                    str(body.get("video_id", "")), str(body.get("company", ""))
+                )
+                self._send_json(200 if ok else 400, {"ok": ok, **out})
             except Exception as e:
                 self._send_json(400, {"saved": False, "msg": f"bad request: {e}"})
         elif parsed.path == "/api/interviews/add":
@@ -1390,7 +1435,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 if added:
                     _, msg2 = _apply_bullets(
-                        str(body.get("video_id", "")), str(body.get("company", ""))
+                        str(body.get("video_id", "")),
+                        str(body.get("company", "")),
+                        body.get("text"),
+                        body.get("previous"),
                     )
                     msg = f"{msg}; {msg2}"
                 self._send_json(200 if added else 400, {"added": added, "msg": msg})
@@ -1416,7 +1464,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_json(400, {"ok": False, "msg": f"bad request: {e}"})
                 return
-            ok, out = _summarize_note(key, str(body.get("name") or key))
+            draft = body.get("text")
+            ok, out = _summarize_note(
+                key, str(body.get("name") or key), draft if isinstance(draft, str) else None
+            )
             self._send_json(200, {"ok": True, **out} if ok else {"ok": False, "msg": out["msg"]})
         elif parsed.path == "/api/nicknames":
             try:
