@@ -29,8 +29,6 @@ import argparse
 import contextlib
 import json
 import os
-import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -55,9 +53,9 @@ from . import (
     notes,
     notify,
     paths,
-    profiles,
     settings,
     storage,
+    window,
 )
 from .aggregate import load_insiders_view, load_view
 from .issuers import add_to_watchlist, load_watchlist, remove_from_watchlist, search_issuers
@@ -1469,81 +1467,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain; charset=utf-8")
 
 
-# ---- desktop "app window" support -------------------------------------------
-# A dedicated Chrome profile (its lifetime controls the server) so the window
-# runs as its own browser process and never disturbs the user's main browser.
-
-
-def _playwright_cache() -> Path:
-    """Where Playwright downloads its browsers, per OS."""
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
-        return Path(base) / "ms-playwright"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "ms-playwright"
-    return Path.home() / ".cache" / "ms-playwright"
-
-
-def _find_chrome() -> str | None:
-    """Locate a Chromium-family binary for chromeless --app windows, on any OS.
-
-    Prefers a system Chrome/Chromium/Edge; falls back to the Chromium that
-    Playwright downloaded for the scraper so no extra install is needed.
-    """
-    # 1) anything on PATH (covers Linux, and Windows/macOS when installers add it)
-    for name in (
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-        "brave-browser",
-        "microsoft-edge",
-        "chrome",
-        "msedge",
-    ):
-        found = shutil.which(name)
-        if found:
-            return found
-
-    # 2) well-known install locations per OS
-    candidates: list[Path] = []
-    if sys.platform == "win32":
-        prog = [
-            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
-            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
-            os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")),
-        ]
-        for p in prog:
-            candidates += [
-                Path(p) / "Google" / "Chrome" / "Application" / "chrome.exe",
-                Path(p) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
-                Path(p) / "Chromium" / "Application" / "chrome.exe",
-            ]
-    elif sys.platform == "darwin":
-        candidates += [
-            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-            Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
-            Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
-            Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
-        ]
-    for c in candidates:
-        if c.exists():
-            return str(c)
-
-    # 3) fall back to Playwright's bundled Chromium (per-OS binary layout)
-    cache = _playwright_cache()
-    if cache.is_dir():
-        for pattern in (
-            "chromium-*/chrome-linux*/chrome",
-            "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
-            "chromium-*/chrome-win*/chrome.exe",
-        ):
-            hits = sorted(cache.glob(pattern))
-            if hits:
-                return str(hits[-1])
-    return None
-
-
 class _Server(ThreadingHTTPServer):
     # On Windows this option lets two programs hold one port, so the second
     # would never fall back to a free one. Elsewhere it only skips the wait
@@ -1570,39 +1493,6 @@ def _wait_until_up(url: str, timeout: float = 10.0) -> bool:
     return False
 
 
-def _open_app_window(chrome: str, url: str):
-    """Open `url` as a chromeless desktop window and return the process."""
-    profile = paths.chrome_profile_dir()
-    cmd = [
-        chrome,
-        f"--app={url}",
-        f"--user-data-dir={profile}",
-        "--class=InSight",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-features=Translate,TranslateUI",
-        # This window only ever shows a local page, so it has no use for a large
-        # HTTP cache or for Chromium's background component downloads (ML model
-        # stores, TTS engine, Safe Browsing lists) — those alone had reached
-        # ~110 MB in this profile.
-        *profiles.cache_args(component_updates=False),
-        "--window-size=1300,880",
-    ]
-    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def _wait_for_windows(proc: subprocess.Popen) -> None:
-    """Until every app window is closed.
-
-    Windows share one Chrome. When one is already open (it outlived a crash),
-    the process just started hands its window over and exits at once, so its
-    exit alone does not mean the window is gone.
-    """
-    proc.wait()
-    while profiles.in_use(paths.chrome_profile_dir()):
-        time.sleep(0.5)
-
-
 def _open_running(running: instance.Running, args: argparse.Namespace) -> int:
     """Show the InSight that is already open, instead of starting another."""
     print(f"InSight is already running at {running.url}")
@@ -1610,22 +1500,12 @@ def _open_running(running: instance.Running, args: argparse.Namespace) -> int:
         return 0
     # The page turns this into "InSight was updated. Restart to finish."
     url = running.url if running.version == __version__ else f"{running.url}?updated=1"
-    chrome = _find_chrome() if args.window else None
+    chrome = window.find_chrome() if args.window else None
     if chrome:
-        _open_app_window(chrome, url)
+        window.open_app_window(chrome, url)
     else:
         webbrowser.open(url)
     return 0
-
-
-def _prune_window_profile() -> None:
-    """Drop the app window's browser caches. Best-effort — never fails an exit."""
-    try:
-        removed, freed = profiles.prune_profile(paths.chrome_profile_dir())
-        if freed > 1_000_000:
-            print(f"Reclaimed {freed / 1e6:.0f} MB of browser cache ({len(removed)} entries).")
-    except Exception as e:
-        print(f"Browser-cache cleanup skipped: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def _storage_destination(body: dict) -> Path | None:
@@ -1694,7 +1574,7 @@ def _serve(args: argparse.Namespace) -> int:
     # Desktop "app window" mode: run as a real application whose window owns the
     # server lifecycle — when the window closes, the server stops and we exit.
     if args.window:
-        chrome = _find_chrome()
+        chrome = window.find_chrome()
         if not chrome:
             print(
                 "No Chrome/Chromium found for --window mode; falling back to the default browser.",
@@ -1709,9 +1589,9 @@ def _serve(args: argparse.Namespace) -> int:
                 httpd.shutdown()
                 return 1
             instance.publish(url)
-            proc = _open_app_window(chrome, url)
+            proc = window.open_app_window(chrome, url)
             try:
-                _wait_for_windows(proc)
+                window.wait_for_windows(proc)
             except KeyboardInterrupt:
                 proc.terminate()
             # First, so a launch from here on waits for this copy to end and
@@ -1721,7 +1601,7 @@ def _serve(args: argparse.Namespace) -> int:
             # The browser has exited, so its caches are safe to drop. Doing it
             # here keeps the profile self-managing: nobody has to discover a
             # cleanup command for disk they never knew was being used.
-            _prune_window_profile()
+            window.prune_window_profile()
             httpd.shutdown()
             return 0
 
