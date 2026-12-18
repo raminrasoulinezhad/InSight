@@ -26,12 +26,11 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from insight import app, paths
+from insight import jobs, paths, refresh
 
 playwright_api = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
 
@@ -72,7 +71,7 @@ def _rec(name="Jane Doe", ticker="ABC", d="2026-06-01", shares=100):
 
 
 @pytest.fixture
-def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
+def served(server_url: str, tmp_path: Path, monkeypatch) -> Iterator[str]:
     """The real app, on an ephemeral port, with all state under tmp_path."""
     data = tmp_path / "data"
     data.mkdir()
@@ -88,8 +87,8 @@ def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(app, "DATA_DIR", data)
-    monkeypatch.setattr(app, "CONFIG", config)
+    monkeypatch.setattr(paths, "data_dir", lambda: data)
+    monkeypatch.setattr(paths, "config_file", lambda: config)
     monkeypatch.setattr(paths, "notes_file", lambda: tmp_path / "notes.json")
     monkeypatch.setattr(paths, "nicknames_file", lambda: tmp_path / "nicknames.json")
     monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
@@ -106,15 +105,7 @@ def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
         aggregate._records_cache.clear()
         aggregate._view_cache.clear()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    threading.Thread(
-        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    ).start()
-    try:
-        yield f"http://127.0.0.1:{httpd.server_address[1]}/"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    yield server_url
 
 
 @pytest.fixture
@@ -304,26 +295,26 @@ class TestTheScrapeProgressBar:
     def gate(self, monkeypatch):
         """Replace the scrape with one the test can hold open at a known point.
 
-        Progress goes through the real `app._progress`, so this exercises the
+        Progress goes through the real `jobs.progress`, so this exercises the
         genuine status route and the genuine polling loop — only the browser and
         the network are faked out.
         """
         release = threading.Event()
 
         def fake_refresh(source="all"):
-            app._progress(1, 3, "Beta Inc")  # one of three done -> 33%
+            jobs.progress(1, 3, "Beta Inc")  # one of three done -> 33%
             release.wait(timeout=15)
-            app._progress(3, 3, "")
-            with app._refresh_lock:
-                app._refresh.update(
+            jobs.progress(3, 3, "")
+            with jobs.lock:
+                jobs.job.update(
                     running=False, finished=True, ok=True, message="Done — test", done=3, label=""
                 )
 
-        with app._refresh_lock:  # never inherit another test's job state
-            app._refresh.update(
+        with jobs.lock:  # never inherit another test's job state
+            jobs.job.update(
                 running=False, finished=False, ok=False, message="", done=0, total=0, label=""
             )
-        monkeypatch.setattr(app, "_do_refresh", fake_refresh)
+        monkeypatch.setattr(refresh, "do_refresh", fake_refresh)
         try:
             yield release
         finally:
@@ -384,7 +375,7 @@ class TestFindingAnInsidersCompanies:
         """Replace the browser-driving job with one that publishes a result."""
 
         def fake(name):
-            app._insider_result.update(
+            refresh.insider_result.update(
                 name=name,
                 companies=[
                     {
@@ -408,12 +399,12 @@ class TestFindingAnInsidersCompanies:
                 ],
                 unresolved=["Tiny Venture Explorations Inc."],
             )
-            with app._refresh_lock:
-                app._refresh.update(running=False, finished=True, ok=True, message="Done — test")
+            with jobs.lock:
+                jobs.job.update(running=False, finished=True, ok=True, message="Done — test")
 
-        with app._refresh_lock:
-            app._refresh.update(running=False, finished=False, ok=False, message="")
-        monkeypatch.setattr(app, "_do_insider_search", fake)
+        with jobs.lock:
+            jobs.job.update(running=False, finished=False, ok=False, message="")
+        monkeypatch.setattr(refresh, "do_insider_search", fake)
 
     def _open(self, page):
         page.click("#tabs button[data-view='insiders']")

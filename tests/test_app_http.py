@@ -8,7 +8,7 @@
 
 `app.py` is the app's least-covered file: the pure modules behind it are well
 tested, but nothing exercised the routing, status codes or JSON shapes the UI
-actually depends on. These bind a real ThreadingHTTPServer on an ephemeral port
+actually depends on. These bind a real server on an ephemeral port
 and talk to it over the loopback — no browser, no outside network, and every
 path redirected into tmp_path so a test can never touch the user's own data.
 """
@@ -17,18 +17,20 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import sys
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
-from insight import __version__, app, paths
+from insight import __version__, interview_jobs, jobs, notify, paths, refresh
+from insight.web.security import MAX_BODY
 
 
 def rec(ticker="ABC", name="Jane Doe", d="2026-06-01", shares=100):
@@ -84,7 +86,7 @@ class Client:
 
 
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch) -> Iterator[Client]:
+def client(server_url: str, tmp_path: Path, monkeypatch) -> Iterator[Client]:
     data = tmp_path / "data"
     data.mkdir()
     (data / "insider_2026-06-30.json").write_text(
@@ -98,8 +100,8 @@ def client(tmp_path: Path, monkeypatch) -> Iterator[Client]:
 
     # Every path the handler touches is redirected into tmp_path, so a test can
     # never read or write the developer's real app folder.
-    monkeypatch.setattr(app, "DATA_DIR", data)
-    monkeypatch.setattr(app, "CONFIG", config)
+    monkeypatch.setattr(paths, "data_dir", lambda: data)
+    monkeypatch.setattr(paths, "config_file", lambda: config)
     monkeypatch.setattr(paths, "notes_file", lambda: tmp_path / "notes.json")
     monkeypatch.setattr(paths, "nicknames_file", lambda: tmp_path / "nicknames.json")
     monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
@@ -114,18 +116,7 @@ def client(tmp_path: Path, monkeypatch) -> Iterator[Client]:
         aggregate._records_cache.clear()
         aggregate._view_cache.clear()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    # serve_forever polls at 0.5 s by default, and shutdown() waits for the next
-    # tick — which would put half a second on every teardown in this file.
-    serve = threading.Thread(
-        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    )
-    serve.start()
-    try:
-        yield Client(f"http://127.0.0.1:{httpd.server_address[1]}")
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    yield Client(server_url.rstrip("/"))
 
 
 class TestPageAndAssets:
@@ -441,6 +432,67 @@ class TestOtherSitesAreRefused:
         assert self.raw(client, "POST", "/api/notes", {**origin, "Host": host}) != 403
 
 
+class TestHostileRequests:
+    """What reaches the socket is not always what the page would send."""
+
+    def send(self, client: Client, head: str, body: bytes = b"") -> bytes:
+        where = urllib.parse.urlsplit(client.base)
+        request = f"{head}\r\nHost: {where.netloc}\r\nConnection: close\r\n"
+        if "Content-Type" not in head:
+            request += "Content-Type: application/json\r\n"
+        with socket.create_connection((where.hostname, where.port), timeout=5) as sock:
+            sock.sendall(request.encode() + b"\r\n" + body)
+            got = b""
+            while part := sock.recv(65536):
+                got += part
+        return got
+
+    @pytest.mark.parametrize(
+        "path", ["/api/stakes", "/api/notes", "/api/storage", "/api/ai", "/api/alarms"]
+    )
+    def test_a_broken_body_gets_an_answer(self, client: Client, path: str):
+        got = self.send(client, f"POST {path} HTTP/1.1\r\nContent-Length: 4", b"{bad")
+        assert got.startswith(b"HTTP/1.1 400"), got[:80]
+        assert json.loads(got.partition(b"\r\n\r\n")[2]) == {"ok": False, "msg": "bad request"}
+
+    def test_a_negative_length_does_not_hang(self, client: Client):
+        got = self.send(client, "POST /api/notes HTTP/1.1\r\nContent-Length: -1")
+        assert got.startswith(b"HTTP/1.1 400")
+
+    def test_an_announced_huge_body_is_refused_unread(self, client: Client):
+        got = self.send(client, "POST /api/notes HTTP/1.1\r\nContent-Length: 2000000")
+        assert got.startswith(b"HTTP/1.1 413")
+
+    def test_a_huge_body_with_no_length_is_refused(self, client: Client):
+        # One byte over, so nothing is left unread when the answer comes.
+        chunk = f"{MAX_BODY + 1:x}\r\n".encode() + b"x" * (MAX_BODY + 1)
+        got = self.send(client, "POST /api/notes HTTP/1.1\r\nTransfer-Encoding: chunked", chunk)
+        assert got.startswith(b"HTTP/1.1 413")
+
+    def test_the_api_is_not_described_to_strangers(self, client: Client):
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path)[0] == 404
+
+
+def test_a_crash_says_what_kind_and_keeps_the_rest_in_the_log(
+    client: Client, tmp_path: Path, monkeypatch, capfd
+):
+    def boom(*_a, **_k):
+        raise RuntimeError("token-in-the-message /secret/path")
+
+    monkeypatch.setattr(paths, "local_dir", lambda: tmp_path)
+    monkeypatch.setattr(notify, "recent_runs", boom)
+    status, d = client.get("/api/notifications")
+    assert status == 500 and d["ok"] is False
+    assert "RuntimeError" in d["msg"] and "token-in-the-message" not in d["msg"]
+    log = tmp_path / "insight.log"
+    assert d["msg"].partition("error ")[2][:6] in log.read_text(encoding="utf-8")
+    assert "token-in-the-message" in log.read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        assert log.stat().st_mode & 0o777 == 0o600
+    assert capfd.readouterr().err.count("Traceback") == 1, "uvicorn must not log it again"
+
+
 class TestRefresh:
     def test_status_when_idle(self, client: Client):
         status, d = client.get("/api/refresh/status")
@@ -452,25 +504,25 @@ class TestRefresh:
 
         def fake_refresh(source):
             started.set()
-            with app._refresh_lock:
-                app._refresh.update(running=False, finished=True, ok=True)
+            with jobs.lock:
+                jobs.job.update(running=False, finished=True, ok=True)
 
-        monkeypatch.setattr(app, "_do_refresh", fake_refresh)
+        monkeypatch.setattr(refresh, "do_refresh", fake_refresh)
         status, d = client.post("/api/refresh")
         assert (status, d["started"]) == (202, True)
         assert started.wait(timeout=5), "the job should have been dispatched"
 
     def test_a_second_refresh_while_one_runs_is_a_409(self, client: Client, monkeypatch):
         release = threading.Event()
-        monkeypatch.setattr(app, "_do_refresh", lambda source: release.wait(timeout=5))
+        monkeypatch.setattr(refresh, "do_refresh", lambda source: release.wait(timeout=5))
         assert client.post("/api/refresh")[0] == 202
         try:
             status, d = client.post("/api/refresh")
             assert status == 409 and d["started"] is False
         finally:
             release.set()
-            with app._refresh_lock:
-                app._refresh.update(running=False)
+            with jobs.lock:
+                jobs.job.update(running=False)
 
 
 def _headers(client: Client, path: str):
@@ -526,8 +578,8 @@ class TestSediRefreshWiring:
             json.dumps({"companies": [{"name": "ABC Corp", "exchange": "TSE", "ticker": "ABC"}]}),
             encoding="utf-8",
         )
-        monkeypatch.setattr(app, "CONFIG", config)
-        monkeypatch.setattr(app, "DATA_DIR", tmp_path / "data")
+        monkeypatch.setattr(paths, "config_file", lambda: config)
+        monkeypatch.setattr(paths, "data_dir", lambda: tmp_path / "data")
         monkeypatch.setattr(paths, "sedi_pages_dir", lambda: tmp_path / "sedi-pages")
         monkeypatch.setattr(paths, "interviews_file", lambda: tmp_path / "interviews.json")
         monkeypatch.setattr(paths, "insider_finds_file", lambda: tmp_path / "insider_finds.json")
@@ -548,15 +600,15 @@ class TestSediRefreshWiring:
             batch, "scrape_many", lambda targets, **kw: (kw["scraper_factory"](), {})[1]
         )
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
-        monkeypatch.setattr(app, "_finish_refresh", lambda *a, **k: None)
+        monkeypatch.setattr(refresh, "finish_refresh", lambda *a, **k: None)
 
-        with app._refresh_lock:
-            app._refresh["message"] = ""
-        app._do_refresh(source="sedi")
+        with jobs.lock:
+            jobs.job["message"] = ""
+        refresh.do_refresh(source="sedi")
         # _do_refresh swallows exceptions into job state, so an exploding stub
         # would otherwise look exactly like a pass. ("ok" is no use here —
         # _finish_refresh is what sets it, and it is stubbed.)
-        assert not app._refresh["message"].startswith("Refresh failed"), app._refresh["message"]
+        assert not jobs.job["message"].startswith("Refresh failed"), jobs.job["message"]
         assert seen, "the scraper factory was never called"
         return seen
 
@@ -583,10 +635,10 @@ class TestInsiderSearchRoute:
 
     @pytest.fixture(autouse=True)
     def _quiet(self, monkeypatch):
-        with app._refresh_lock:
-            app._refresh.update(running=False, finished=False, ok=False, message="")
+        with jobs.lock:
+            jobs.job.update(running=False, finished=False, ok=False, message="")
         # Never launch a browser from a test.
-        monkeypatch.setattr(app, "_do_insider_search", lambda name: None)
+        monkeypatch.setattr(refresh, "do_insider_search", lambda name: None)
 
     def test_a_name_starts_a_job(self, client: Client):
         status, d = client.post("/api/insider-search", {"name": "Sprott"})
@@ -603,18 +655,18 @@ class TestInsiderSearchRoute:
 
     def test_it_will_not_run_alongside_a_refresh(self, client: Client, monkeypatch):
         release = threading.Event()
-        monkeypatch.setattr(app, "_do_refresh", lambda source: release.wait(timeout=5))
+        monkeypatch.setattr(refresh, "do_refresh", lambda source: release.wait(timeout=5))
         assert client.post("/api/refresh")[0] == 202
         try:
             status, d = client.post("/api/insider-search", {"name": "Sprott"})
             assert status == 409 and d["started"] is False
         finally:
             release.set()
-            with app._refresh_lock:
-                app._refresh.update(running=False)
+            with jobs.lock:
+                jobs.job.update(running=False)
 
     def test_the_result_starts_empty_for_a_new_search(self, client: Client):
-        app._insider_result.update(name="Old", companies=[{"issuer_name": "stale"}])
+        refresh.insider_result.update(name="Old", companies=[{"issuer_name": "stale"}])
         client.post("/api/insider-search", {"name": "Sprott"})
         status, d = client.get("/api/insider-search")
         assert status == 200
@@ -622,7 +674,7 @@ class TestInsiderSearchRoute:
 
     def test_the_result_is_readable_after_the_job_ends(self, client: Client):
         # Served separately from the job status so a reload still finds it.
-        app._insider_result.update(
+        refresh.insider_result.update(
             name="Sprott", companies=[{"issuer_name": "West Red Lake", "ticker": "WRLG"}]
         )
         status, d = client.get("/api/insider-search")
@@ -682,18 +734,16 @@ class TestInterviews:
         """The worker blocks until released, so a test can see the queue."""
         import threading
 
-        from insight import app
-
         gate, seen = threading.Event(), []
 
         def fake(job):
             seen.append(job["video_id"])
             gate.wait(5)
-            with app._iv_lock:
-                app._iv_jobs[:] = [j for j in app._iv_jobs if j is not job]
+            with interview_jobs.lock:
+                interview_jobs.jobs[:] = [j for j in interview_jobs.jobs if j is not job]
 
-        monkeypatch.setattr(app, "_do_interview", fake)
-        monkeypatch.setattr(app, "_iv_jobs", [])
+        monkeypatch.setattr(interview_jobs, "read_one", fake)
+        monkeypatch.setattr(interview_jobs, "jobs", [])
         yield gate, seen
         gate.set()
 
@@ -741,10 +791,9 @@ class TestInterviews:
         assert len(client.get("/api/interviews")[1]["queue"]) == 1
 
     def test_a_failed_link_stays_until_dismissed(self, client, monkeypatch):
-        from insight import app
 
         monkeypatch.setattr(
-            app, "_iv_jobs", [{"video_id": "ccccccccccc", "state": "failed", "message": "x"}]
+            interview_jobs, "jobs", [{"video_id": "ccccccccccc", "state": "failed", "message": "x"}]
         )
         assert client.get("/api/interviews")[1]["queue"][0]["state"] == "failed"
         assert client.delete("/api/interviews?video=ccccccccccc")[0] == 200
@@ -886,7 +935,7 @@ class TestARefreshThatFetchedNothingSaysSo:
     targets: ClassVar = [{"ticker": "A"}, {"ticker": "B"}]
 
     def test_a_stopped_run_is_a_failure_with_its_reason(self):
-        ok, msg = app._refresh_summary(
+        ok, msg = refresh.refresh_summary(
             self.results,
             self.targets,
             {
@@ -903,17 +952,17 @@ class TestARefreshThatFetchedNothingSaysSo:
 
     def test_all_failed_is_a_failure(self):
         out = {"fetched": 0, "failed": 2, "untouched": 0, "stopped": ""}
-        ok, msg = app._refresh_summary(self.results, self.targets, out)
+        ok, msg = refresh.refresh_summary(self.results, self.targets, out)
         assert ok is False and "Nothing fetched" in msg
 
     def test_partial_failure_is_done_but_says_how_many(self):
         out = {"fetched": 1, "failed": 1, "untouched": 0, "stopped": ""}
-        ok, msg = app._refresh_summary(self.results, self.targets, out)
+        ok, msg = refresh.refresh_summary(self.results, self.targets, out)
         assert ok is True and "1 failed" in msg
 
     def test_a_clean_run_reads_as_before(self):
         out = {"fetched": 2, "failed": 0, "untouched": 0, "stopped": ""}
-        ok, msg = app._refresh_summary(self.results, self.targets, out)
+        ok, msg = refresh.refresh_summary(self.results, self.targets, out)
         assert ok is True
         assert msg == "Done — 3 transactions across 2/2 companies."
 
@@ -937,12 +986,12 @@ class TestOneFetchButtonForBothSources:
             ),
             encoding="utf-8",
         )
-        monkeypatch.setattr(app, "CONFIG", config)
-        monkeypatch.setattr(app, "DATA_DIR", tmp_path / "data")
+        monkeypatch.setattr(paths, "config_file", lambda: config)
+        monkeypatch.setattr(paths, "data_dir", lambda: tmp_path / "data")
         monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path / "cache")
         monkeypatch.setattr(paths, "app_dir", lambda: tmp_path)
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
-        monkeypatch.setattr(app, "_fire_alarms", lambda: None)
+        monkeypatch.setattr(refresh, "fire_alarms", lambda: None)
         monkeypatch.setattr(sedi, "SediScraper", lambda **kw: None)
         calls: list[dict] = []
 
@@ -963,8 +1012,8 @@ class TestOneFetchButtonForBothSources:
             outcome.update(fetched=2, failed=0, cached=1, untouched=0, stopped="")
             return ["Eric Sprott", "Frank Giustra", "Ross J. Beaty"]
 
-        monkeypatch.setattr(app, "_people_phase", fake_people)
-        monkeypatch.setattr(app, "_suggestion_note", lambda: " 4 companies to consider.")
+        monkeypatch.setattr(refresh, "people_phase", fake_people)
+        monkeypatch.setattr(refresh, "suggestion_note", lambda: " 4 companies to consider.")
 
         from insight import edgar
 
@@ -986,15 +1035,15 @@ class TestOneFetchButtonForBothSources:
             outcome.update(fetched=len(us), failed=0, cached=0, untouched=0, stopped="")
             return {}, us
 
-        monkeypatch.setattr(app, "_edgar_phase", fake_edgar)
+        monkeypatch.setattr(refresh, "edgar_phase", fake_edgar)
         # The 13F step would otherwise reach the live SEC site.
         from insight import stakes
 
         monkeypatch.setattr(stakes, "refresh", lambda *a, **k: None)
 
         def go(**kw):
-            app._do_refresh(source="all", **kw)
-            return calls, dict(app._refresh)
+            refresh.do_refresh(source="all", **kw)
+            return calls, dict(jobs.job)
 
         return go
 
@@ -1021,7 +1070,7 @@ class TestOneFetchButtonForBothSources:
         calls, _state = run()
         for c in calls:
             assert c.get("force", False) is False
-            assert c["max_age_hours"] == app._FRESH_HOURS
+            assert c["max_age_hours"] == refresh.FRESH_HOURS
 
     def test_a_clean_run_reports_every_source(self, run):
         self.sec_contact = "someone@example.com"
@@ -1047,7 +1096,7 @@ class TestOneFetchButtonForBothSources:
         got = {}
         # The stub must end the job, or every later test inherits a running one.
         monkeypatch.setattr(
-            app, "_do_refresh", lambda s: (got.update(source=s), app._refresh.update(running=False))
+            refresh, "do_refresh", lambda s: (got.update(source=s), jobs.job.update(running=False))
         )
         status, _ = client.post("/api/refresh?source=all")
         assert status == 202
@@ -1060,16 +1109,16 @@ class TestOneFetchButtonForBothSources:
 
 class TestABotCheckWaitingOnTheUserIsSaid:
     def test_the_notice_replaces_the_progress_line_and_is_flagged(self):
-        app._sedi_notice("SEDI needs you: solve the check")
-        assert app._refresh["attention"] is True
-        assert app._refresh["message"].startswith("SEDI needs you")
-        app._progress(3, 10, "Next Co")
-        assert app._refresh["attention"] is False, "progress resumes unflagged"
+        jobs.sedi_notice("SEDI needs you: solve the check")
+        assert jobs.job["attention"] is True
+        assert jobs.job["message"].startswith("SEDI needs you")
+        jobs.progress(3, 10, "Next Co")
+        assert jobs.job["attention"] is False, "progress resumes unflagged"
 
     def test_clearing_says_so(self):
-        app._sedi_notice("")
-        assert app._refresh["attention"] is False
-        assert "cleared" in app._refresh["message"]
+        jobs.sedi_notice("")
+        assert jobs.job["attention"] is False
+        assert "cleared" in jobs.job["message"]
 
 
 class TestPeoplePhaseOptimizations:
@@ -1123,14 +1172,14 @@ class TestPeoplePhaseOptimizations:
             },
         )
         hist_path = tmp_path / "sedi_history.json"
-        monkeypatch.setattr(app, "CONFIG", cfg_path)
-        monkeypatch.setattr(app, "DATA_DIR", data_dir)
+        monkeypatch.setattr(paths, "config_file", lambda: cfg_path)
+        monkeypatch.setattr(paths, "data_dir", lambda: data_dir)
         monkeypatch.setattr(paths, "notify_file", lambda: notify_path)
         monkeypatch.setattr(paths, "insider_finds_file", lambda: finds_path)
         monkeypatch.setattr(paths, "sedi_history_file", lambda: hist_path)
         monkeypatch.setattr(paths, "sedi_profile_dir", lambda: tmp_path / "profile")
         monkeypatch.setattr(paths, "sedi_debug_dir", lambda: tmp_path / "debug")
-        monkeypatch.setattr(app, "_edgar_session", lambda: None)
+        monkeypatch.setattr(refresh, "edgar_session", lambda: None)
 
         seen_init: list[dict] = []
         seen_full: list[bool] = []
@@ -1172,7 +1221,7 @@ class TestPeoplePhaseOptimizations:
         )
 
         out: dict = {}
-        app._people_phase(out, max_age_hours=1.0)
+        refresh.people_phase(out, max_age_hours=1.0)
         assert out["fetched"] == 1
         assert seen_init[0]["history_path"] == hist_path
         assert seen_full == [False]
@@ -1195,8 +1244,8 @@ class TestPeoplePhaseOptimizations:
         notify.save_config(notify_path, {"alarms": []})
         data_dir = tmp_path / "data"
         data_dir.mkdir()
-        monkeypatch.setattr(app, "CONFIG", cfg_path)
-        monkeypatch.setattr(app, "DATA_DIR", data_dir)
+        monkeypatch.setattr(paths, "config_file", lambda: cfg_path)
+        monkeypatch.setattr(paths, "data_dir", lambda: data_dir)
         monkeypatch.setattr(paths, "insider_finds_file", lambda: finds_path)
         monkeypatch.setattr(paths, "notify_file", lambda: notify_path)
 
@@ -1220,7 +1269,7 @@ class TestPeoplePhaseOptimizations:
                     )
                 ]
 
-        kept, kept_us = app._search_insider(FakeSedi(), FakeEdgar(), "Jane Doe", {})
+        kept, kept_us = refresh.search_insider(FakeSedi(), FakeEdgar(), "Jane Doe", {})
         assert kept == []
         assert len(kept_us) == 1 and kept_us[0].ticker == "NEM"
         assert finds.load(finds_path)["Jane Doe"]["companies"][0]["ticker"] == "NEM"

@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 
 from insight import __version__, app, instance, paths, profiles
+from insight.web.server import Server
 
 
 def _until(check: Callable[[], Any], timeout: float = 20.0) -> Any:
@@ -187,10 +188,17 @@ def test_an_older_server_is_opened_with_a_note(home: Path, monkeypatch: pytest.M
     assert opened == ["http://127.0.0.1:9/?updated=1", "http://127.0.0.1:9/"]
 
 
-def test_the_port_is_never_shared_on_windows():
-    """Address reuse there lets two servers hold one port; elsewhere it only
-    skips the wait after a restart."""
-    assert app._Server.allow_reuse_address is (sys.platform != "win32")
+def test_a_busy_port_is_never_shared():
+    """On Windows, address reuse would let two servers hold one port."""
+    first, second = Server(), None
+    try:
+        port = int(first.url.rstrip("/").rpartition(":")[2])
+        second = Server(port=port)
+        assert second.url != first.url
+    finally:
+        first._sock.close()
+        if second:
+            second._sock.close()
 
 
 @pytest.mark.skipif(

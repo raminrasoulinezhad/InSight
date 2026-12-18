@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .errors import UserError
 from .llm import Completion, LLMRouter, estimate_tokens
 
 _UA = (
@@ -237,7 +238,7 @@ def video_id(url_or_id: str) -> str:
         return m.group(1)
     if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
         return s
-    raise ValueError(f"not a YouTube video URL or id: {url_or_id!r}")
+    raise UserError(f"not a YouTube video URL or id: {url_or_id!r}")
 
 
 def fetch_title(vid: str) -> str:
