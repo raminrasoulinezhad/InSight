@@ -282,7 +282,8 @@ reload, Python edits need an app restart.
 - **Every request needs a session** except the few paths in `_OPEN`
   (`web/security.py`), so a new route is closed until named there. The launcher gets
   one with a 30-second, single-use ticket (`auth.py`); with a passphrase set the
-  sign-in page asks too. Loopback only: never add a way to bind another address.
+  sign-in page asks too. The cookie alone opens nothing: other programs' servers on
+  127.0.0.1 receive it, so data also needs the page's `X-InSight-Key`. Loopback only: never add a way to bind another address.
 - **Only this app may call its API.** `Guard._foreign` answers 403 to a
   request whose `Origin` is another site or whose `Host` is not this machine:
   any page in the browser can POST to 127.0.0.1, and DNS rebinding can read it.
