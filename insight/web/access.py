@@ -17,12 +17,23 @@ from .replies import Form, reply
 router = APIRouter()
 
 COOKIE = "insight_session"
+MARK = "insight_launched"  # opened from the icon, whether or not it is signed in
 
 
-def with_session(response: Response, token: str) -> Response:
+def set_cookie(response: Response, name: str, value: str) -> None:
     """No expiry date: the browser drops it when it closes."""
-    response.set_cookie(COOKIE, token, path="/", httponly=True, samesite="strict")
+    response.set_cookie(name, value, path="/", httponly=True, samesite="strict")
+
+
+def _signed_in(session: auth.Session, **said: str) -> Response:
+    """The page keeps the key (see `auth`); the cookie it never sees."""
+    response = reply(200, ok=True, key=session.key, **said)
+    set_cookie(response, COOKIE, session.cookie)
     return response
+
+
+def _launched(request: Request) -> bool:
+    return auth.is_launched(request.cookies.get(MARK, ""))
 
 
 class Passphrase(Form):
@@ -36,12 +47,12 @@ def wanted() -> JSONResponse:
 
 
 @router.post("/api/login")
-def login(body: Passphrase) -> Response:
+def login(body: Passphrase, request: Request) -> Response:
     try:
-        token = auth.sign_in(body.passphrase)
+        session = auth.sign_in(body.passphrase, launched=_launched(request))
     except auth.WrongPassphrase as e:
         return reply(403, ok=False, msg=str(e))
-    return with_session(reply(ok=True), token)
+    return _signed_in(session)
 
 
 @router.post("/api/ticket")
@@ -58,6 +69,12 @@ def lock() -> JSONResponse:
     return reply(ok=True)
 
 
+@router.get("/api/session")
+def still_open() -> JSONResponse:
+    """For a page to ask now and then: a 401 means it was locked elsewhere."""
+    return reply(ok=True)
+
+
 @router.get("/api/security")
 def status() -> JSONResponse:
     return reply(passphrase=auth.has_passphrase(), ask=auth.asks())
@@ -69,20 +86,17 @@ class NewPassphrase(Form):
 
 
 @router.post("/api/security/passphrase")
-def change(body: NewPassphrase) -> Response:
+def change(body: NewPassphrase, request: Request) -> Response:
     first = not auth.has_passphrase()
     try:
         if not first:
-            auth.check(body.current)
-        auth.save_passphrase(body.new)
-        # Shown this once, so it can be written down.
-        recovery = vault.recovery_key() if first else ""
+            auth.check(body.current, launched=_launched(request))
+        recovery = auth.save_passphrase(body.new, first=first)
         vault.move_old_secrets()  # they had nowhere to go without a keychain
     except errors.UserError as e:
         return reply(403, ok=False, msg=str(e))
     # Every other window has to sign in again; this one just did.
-    saved = reply(ok=True, msg="Passphrase saved.", recovery=recovery)
-    return with_session(saved, auth.new_session())
+    return _signed_in(auth.new_session(), msg="Passphrase saved.", recovery=recovery)
 
 
 class Ask(Form):
@@ -91,9 +105,9 @@ class Ask(Form):
 
 
 @router.post("/api/security/ask")
-def set_ask(body: Ask) -> JSONResponse:
+def set_ask(body: Ask, request: Request) -> JSONResponse:
     try:
-        auth.check(body.passphrase)
+        auth.check(body.passphrase, launched=_launched(request))
     except auth.WrongPassphrase as e:
         return reply(403, ok=False, msg=str(e))
     auth.set_ask(body.ask)

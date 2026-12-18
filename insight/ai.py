@@ -252,7 +252,9 @@ def active_key(provider: Provider, env: dict[str, str], entry: dict[str, Any]) -
     saved = _saved_key(provider, entry)
     if saved:
         return saved
-    return _clean(env.get(provider.env_key))
+    key = _clean(env.get(provider.env_key))
+    vault.remember(key)
+    return key
 
 
 def key_source(provider: Provider, env: dict[str, str], entry: dict[str, Any]) -> str:

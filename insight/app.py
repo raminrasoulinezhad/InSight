@@ -49,7 +49,7 @@ def _open_running(running: instance.Running, args: argparse.Namespace) -> int:
     if chrome:
         window.open_app_window(chrome, url)
     else:
-        webbrowser.open(url)
+        webbrowser.open(window.doorway(url))
     return 0
 
 
@@ -111,8 +111,22 @@ def main(argv: list[str] | None = None) -> int:
         instance.withdraw()
 
 
+def _encrypt_old_secrets() -> None:
+    """Versions before 0.5 kept these in plain text. Left there, and still used, when
+    there is nowhere to put the encryption key."""
+    try:
+        if vault.move_old_secrets():
+            print("Encrypted the saved passwords and keys.")
+    except vault.VaultLocked as exc:
+        print(exc, file=sys.stderr)
+
+
 def _serve(args: argparse.Namespace) -> int:
     """Run the server until its window closes or Ctrl+C. The caller holds the lock."""
+    # Before an unfinished move copies the old passwords anywhere else. One that has
+    # already been checked must find the files as they were.
+    if not storage.is_checked():
+        _encrypt_old_secrets()
     # Finish a move a crash interrupted before this process reads or writes
     # records. A failure here does not stop the app: the pointer still names
     # the last folder that was fully checked.
@@ -126,13 +140,7 @@ def _serve(args: argparse.Namespace) -> int:
     # Files from before 0.5 could be read by other users of this computer.
     for name in paths.RECORD_NAMES:
         files.make_private(paths.app_dir() / name)
-    # Versions before 0.5 kept these in plain text. Left there, and still used,
-    # when there is nowhere to put the encryption key.
-    try:
-        if vault.move_old_secrets():
-            print("Encrypted the saved passwords and keys.")
-    except vault.VaultLocked as exc:
-        print(exc, file=sys.stderr)
+    _encrypt_old_secrets()
 
     server = Server(args.port)
     if not server.start():
@@ -140,9 +148,15 @@ def _serve(args: argparse.Namespace) -> int:
         return 1
     instance.publish(server.url)
     print(f"InSight app serving at {server.url}")
+    if server.moved:
+        print(
+            f"Another program is using port {args.port}. Old tabs and bookmarks lead to it: "
+            "do not type your passphrase there.",
+            file=sys.stderr,
+        )
 
     def entry(seconds: float = auth.TICKET_SECONDS) -> str:
-        return f"{server.url}?ticket={auth.new_ticket(seconds)}"
+        return f"{server.url}?ticket={auth.new_ticket(seconds)}" + "&moved=1" * server.moved
 
     chrome = window.find_chrome() if args.window else None
     if args.window and not chrome:
@@ -169,7 +183,7 @@ def _serve(args: argparse.Namespace) -> int:
                     flush=True,
                 )
             else:
-                threading.Timer(0.5, lambda: webbrowser.open(entry())).start()
+                threading.Timer(0.5, lambda: webbrowser.open(window.doorway(entry()))).start()
             server.wait()
     except KeyboardInterrupt:
         print("\nShutting down.")

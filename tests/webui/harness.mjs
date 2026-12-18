@@ -219,7 +219,9 @@ export function loadUi({ fetchResponses = {} } = {}) {
     console,
     setTimeout,
     clearTimeout,
-    setInterval,
+    // A page's timers must not keep the test run alive.
+    setInterval: (...args) => setInterval(...args).unref(),
+    BroadcastChannel: class { postMessage() {} },
     clearInterval,
     // Deliberately NOT injecting Array/Object/Promise/…: the vm has its own
     // intrinsics, and injecting the outer realm's would make some values

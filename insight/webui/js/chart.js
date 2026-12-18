@@ -132,6 +132,7 @@ function renderChart(){
       </aside>
       <div class="chart-pane">
         <iframe id="chart-frame" title="Price chart"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
           src="${esc(chartWidgetUrl(STATE.chartSymbol, themeMode(STATE.theme), STATE.chartSymbols))}"></iframe>
         <a class="chart-credit" href="https://www.tradingview.com/" target="_blank" rel="noopener">Chart by TradingView</a>
       </div>

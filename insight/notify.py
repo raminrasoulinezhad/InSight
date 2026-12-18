@@ -65,6 +65,7 @@ from .aggregate import (
     price_looks_wrong,
     usual_prices,
 )
+from .errors import UserError
 from .paths import read_json
 
 _LOGO = resources.files("insight").joinpath("webui", "icon.png")
@@ -145,6 +146,12 @@ def _old_password(path: Path) -> str:
         return str(secret["email_password"] or "")
     raw = read_json(path)
     return str((raw.get("email") or {}).get("password") or "") if isinstance(raw, dict) else ""
+
+
+def has_old_password(path: Path) -> bool:
+    """Whether the records themselves still hold one."""
+    raw = read_json(path)
+    return isinstance(raw, dict) and bool((raw.get("email") or {}).get("password"))
 
 
 def password(path: Path) -> str:
@@ -739,8 +746,9 @@ def _deliver(
             any_ok = True
             channels.append({"channel": "email", "ok": True})
         except Exception as e:  # report, never crash a scrape
-            errs.append(f"email: {type(e).__name__}: {e}")
-            channels.append({"channel": "email", "ok": False, "error": f"{type(e).__name__}: {e}"})
+            said = vault.scrub(f"{type(e).__name__}: {e}")
+            errs.append(f"email: {said}")
+            channels.append({"channel": "email", "ok": False, "error": said})
     ntfy_cfg = cfg.get("ntfy", {})
     if ntfy_cfg.get("enabled") and ntfy_cfg.get("topic"):
         try:
@@ -748,8 +756,9 @@ def _deliver(
             any_ok = True
             channels.append({"channel": "ntfy", "ok": True})
         except Exception as e:
-            errs.append(f"ntfy: {type(e).__name__}: {e}")
-            channels.append({"channel": "ntfy", "ok": False, "error": f"{type(e).__name__}: {e}"})
+            said = vault.scrub(f"{type(e).__name__}: {e}")
+            errs.append(f"ntfy: {said}")
+            channels.append({"channel": "ntfy", "ok": False, "error": said})
     return any_ok, "; ".join(errs), channels
 
 
@@ -922,6 +931,15 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> None:
         cfg = load_config(path)
         email = {**cfg["email"], **(incoming.get("email") or {})}
         new = (incoming.get("email") or {}).get("password")
+        # Else whoever is at the page for a minute could have it sent to a server of theirs.
+        goes_to = ("smtp_host", "smtp_port", "username")
+        if new in (None, _MASK) and any(str(email[k]) != str(cfg["email"][k]) for k in goes_to):
+            try:
+                saved = bool(password(path))
+            except vault.VaultLocked:
+                saved = True
+            if saved:
+                raise UserError("Type the email password again to use it with another server.")
         if new is not None and new != _MASK:
             if new:
                 vault.put(_PASSWORD, str(new))

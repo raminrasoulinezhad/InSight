@@ -231,7 +231,7 @@ function ivWatch(){
   if (ivTimer || !ivActive(STATE.ivQueue)) return;
   ivTimer = setInterval(async () => {
     const before = JSON.stringify([STATE.ivQueue, STATE.interviews.length]);
-    await loadInterviews();
+    await loadInterviews(true);
     if (!ivActive(STATE.ivQueue)){ clearInterval(ivTimer); ivTimer = null; }
     if (JSON.stringify([STATE.ivQueue, STATE.interviews.length]) !== before
         && STATE.view === "interviews") ivRedraw();
@@ -247,13 +247,13 @@ function ivRedraw(){
   if (again){ again.value = typed; if (focused) again.focus(); }
 }
 
-async function loadInterviews(){
+async function loadInterviews(poll = false){
   try {
-    const d = await (await fetch("/api/interviews")).json();
+    const d = await (await fetch("/api/interviews", {poll})).json();
     STATE.interviews = d.videos || [];
     STATE.ivQueue = d.queue || [];
   } catch { STATE.interviews = []; }
   ivWatch();
 }
 
-VIEWS.interviews = { what: "interviews", load: loadInterviews, render: renderInterviews };
+VIEWS.interviews = { what: "interviews", load: () => loadInterviews(), render: renderInterviews };

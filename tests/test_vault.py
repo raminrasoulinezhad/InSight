@@ -168,3 +168,63 @@ def test_secrets_stay_out_of_text_and_of_the_error_log(tmp_path, monkeypatch, ca
     assert "first-secret" not in shown + capsys.readouterr().err
     log = (tmp_path / "insight.log").read_text(encoding="utf-8")
     assert "refused: ***" in log and "first-secret" not in log
+
+
+def test_a_file_from_a_newer_version_is_left_alone():
+    vault.put("a", "first-secret")
+    newer = b"\x02" + vault._file().read_bytes()[1:]
+    vault._file().write_bytes(newer)
+    with pytest.raises(vault.VaultLocked, match="newer InSight"):
+        vault.get("a")
+    with pytest.raises(vault.VaultLocked):
+        vault.put("b", "second-secret")
+    assert vault._file().read_bytes() == newer
+
+
+def test_a_save_that_did_not_land_is_reported(monkeypatch: pytest.MonkeyPatch):
+    vault.put("a", "first-secret")
+    monkeypatch.setattr(vault.files, "write_bytes", lambda *_: None)
+    with pytest.raises(vault.VaultLocked, match="could not be read back"):
+        vault.put("b", "second-secret")
+
+
+def test_a_secret_is_scrubbed_in_the_forms_it_travels_in():
+    import base64
+    import urllib.parse
+
+    secret = "a+b/c=d&e f?"
+    vault.remember(secret)
+    forms = [
+        secret,
+        urllib.parse.quote(secret),
+        urllib.parse.quote(secret, safe=""),
+        urllib.parse.urlencode({"t": secret}),
+        base64.b64encode(secret.encode()).decode(),
+        base64.urlsafe_b64encode(secret.encode()).decode(),
+    ]
+    for form in forms:
+        assert "***" in vault.scrub(f"GET /token?x={form} failed"), form
+
+
+def test_copies_made_before_encryption_lose_the_secrets(tmp_path, monkeypatch):
+    from insight import paths
+
+    home, backups = tmp_path / "InSight", tmp_path / "InSight-backups"
+    (backups / "1").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setattr(paths, "local_dir", lambda: home)
+    monkeypatch.setattr(paths, "app_dir", lambda: home)
+    monkeypatch.setattr(paths, "notify_file", lambda: home / "notify.json")
+    monkeypatch.setattr(paths, "ai_file", lambda: home / "ai.json")
+    (home / "notify.json").write_text('{"email": {"password": "old-mail-word"}, "alarms": []}')
+    backup = backups / "1" / "notify.json"
+    backup.write_text('{"email": {"password": "old-mail-word", "to": "a@example.com"}}')
+    aside = home / "notify.json.unreadable-20260101T000000"
+    aside.write_text('{"email": {"password": "old-mail-word", <<<< sync conflict')
+    notes = home / "notes.json.unreadable-20260101T000000"
+    notes.write_text("{ my notes")
+
+    assert vault.move_old_secrets()
+    assert backup.read_text() == '{"email": {"password": "", "to": "a@example.com"}}'
+    assert aside.read_text() == '{"email": {"password": "", <<<< sync conflict'
+    assert notes.read_text() == "{ my notes"

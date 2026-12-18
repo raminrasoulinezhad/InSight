@@ -42,10 +42,12 @@ class Server:
     other devices need the encrypted way in, not an open port."""
 
     def __init__(self, port: int = 0, app: ASGIApp | None = None) -> None:
+        self.moved = False  # the usual address belongs to some other program
         try:
             self._sock = _listen(port)
         except OSError:
             self._sock = _listen(0)
+            self.moved = True
         self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}/"
         # One worker: the job state lives in this process's memory.
         self._server = uvicorn.Server(

@@ -91,7 +91,7 @@ function setRefreshing(on, msg){
 
 async function pollRefresh(){
   try {
-    const d = await (await fetch("/api/refresh/status")).json();
+    const d = await (await fetch("/api/refresh/status", {poll:true})).json();
     const attention = !!(d.running && d.attention);
     const phased = renderPhases(d.phases, attention);
     // The four rows are the status. The single line is the bot-check notice,

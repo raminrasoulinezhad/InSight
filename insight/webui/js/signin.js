@@ -22,7 +22,7 @@ form.addEventListener("submit", async e => {
     const d = await (await fetch("/api/login", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({passphrase: field.value})})).json();
-    if (d.ok){ location.replace("/"); return; }
+    if (d.ok){ localStorage.setItem("insight-key", d.key); location.replace("/"); return; }
     said.textContent = d.msg || "Could not sign in.";
   } catch(err){ said.textContent = "InSight is not running. Open it from its icon."; }
   field.select();

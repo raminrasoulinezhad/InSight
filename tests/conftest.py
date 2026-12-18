@@ -65,6 +65,7 @@ def keychain(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> MemoryKey
     monkeypatch.setattr(vault, "_file", lambda: folder / "secrets.enc")
     monkeypatch.setattr(vault, "_wrapped_file", lambda: folder / "vault-key.json")
     monkeypatch.setattr(vault, "_keys", {})
+    monkeypatch.setattr(vault, "COST", 2**4)  # the real one is slow on purpose
     monkeypatch.setattr(vault, "_revealed", set())
     chain = MemoryKeychain()
     keyring.set_keyring(chain)
@@ -77,7 +78,13 @@ def _nobody_signed_in(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> 
 
     folder = tmp_path_factory.mktemp("auth")
     monkeypatch.setattr(auth, "_file", lambda: folder / "auth.json")
-    for name, empty in (("_sessions", {}), ("_tickets", {}), ("_failures", 0), ("_next_try", 0.0)):
+    waits = {True: auth._Wait(), False: auth._Wait()}
+    for name, empty in (
+        ("_sessions", {}),
+        ("_tickets", {}),
+        ("_launched", set()),
+        ("_waits", waits),
+    ):
         monkeypatch.setattr(auth, name, empty)
 
 

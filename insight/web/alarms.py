@@ -45,6 +45,8 @@ def save(settings: Fields) -> JSONResponse:
         notify.save_settings(paths.notify_file(), settings)
     except vault.VaultLocked as e:
         return reply(503, ok=False, msg=str(e))
+    except errors.UserError as e:
+        return reply(400, ok=False, msg=str(e))
     return reply(ok=True, msg="Settings saved.")
 
 

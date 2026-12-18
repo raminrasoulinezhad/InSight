@@ -756,18 +756,29 @@ visible.
 session unless `_OPEN` names it, so a new one is closed by default; a test walks them
 all. A change must also carry `Origin` (a browser always sends it) or `X-InSight: 1`.
 
+0. On Linux, a connection from another user of the computer is refused first
+   (`web/peer.py` reads its owner from the kernel).
 1. The launcher reads `control` from `server.json` (0600) and posts it to `/api/ticket`.
 2. It opens `/?ticket=…`, good once, for 30 seconds. `control` itself is never in a URL
-   or a command line.
-3. The server swaps the ticket for an `HttpOnly`, `SameSite=Strict` cookie. With a
-   passphrase set, it shows the sign-in page instead, unless "ask" is off.
+   or a command line. On a Mac, where everyone can read command lines, the browser is
+   started with a private file that goes to the address (`window.doorway`).
+3. The server swaps the ticket for a session in two halves: an `HttpOnly`,
+   `SameSite=Strict` cookie, and a key the page keeps in `localStorage` and sends as
+   `X-InSight-Key`. A browser sends a cookie to every port of 127.0.0.1, so another
+   program's server can collect it; it cannot read the key. Data needs both. With a
+   passphrase set, the sign-in page gives them out instead, unless "ask" is off.
 
-Sessions are kept in memory: they end after 12 idle hours, with **Lock now**, when the
-passphrase changes, and when the server stops. `auth.json` holds a scrypt hash only.
+Wrong passphrases make the next try wait, up to a minute. A browser that was opened
+from the icon waits only for its own, so nobody else can hold the owner up.
+
+Sessions are kept in memory: they end after 12 idle hours or 7 days, with **Lock now**,
+when the passphrase changes, and when the server stops. A request a page makes on a
+timer must pass `{poll: true}` to `fetch`, or an open page never goes idle. `auth.json` holds a scrypt hash only.
 The server listens on 127.0.0.1 and has no option for anything else.
 
 To call the API from a script: run `insight --no-browser`, open the printed link with
-something that keeps cookies, then send `X-InSight: 1` with each change.
+something that keeps cookies, take `data-key` from the reply, then send it as
+`X-InSight-Key` with every request and `X-InSight: 1` with each change.
 
 ### API
 
@@ -776,6 +787,7 @@ something that keeps cookies, then send `X-InSight: 1` with each change.
 | `GET /api/ping` | Which InSight this is: app, version, process id |
 | `GET,POST /api/login` | Whether there is a passphrase; sign in with it |
 | `POST /api/ticket` | A one-time way in, for the launcher (`X-InSight-Control`) |
+| `GET /api/session` | 200 while the session lasts; for a page to ask on a timer |
 | `POST /api/lock` | End every session |
 | `GET /api/security`, `POST …/passphrase`, `POST …/ask` | The Security page in Settings |
 | `GET /api/data?months=N` | Companies view, filtered to the window |

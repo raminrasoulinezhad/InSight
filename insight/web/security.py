@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import urllib.parse
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -16,6 +17,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .. import auth
+from . import peer
 from .access import COOKIE
 from .replies import reply
 
@@ -23,6 +25,7 @@ _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # The largest real body is a company's note.
 MAX_BODY = 1_000_000
+_BODY_SECONDS = 10.0  # from this computer it arrives at once
 
 _READS = frozenset({"GET", "HEAD"})
 
@@ -58,6 +61,9 @@ _HEADERS = {
     "X-Content-Type-Options": "nosniff",
     # No other site may frame this app and steer clicks inside it.
     "X-Frame-Options": "DENY",
+    # Nor load any part of it, which would tell the site that InSight is running.
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cross-Origin-Opener-Policy": "same-origin",
 }
 
 
@@ -85,14 +91,21 @@ class Guard:
         headers = Headers(scope=scope)
         refusal: Response | None = None
         body: bytes | None = b""
-        if _foreign(headers) or (scope["method"] not in _READS and _unmarked(headers)):
+        if (
+            _from_another_user(scope)
+            or _foreign(headers)
+            or (scope["method"] not in _READS and _unmarked(headers))
+        ):
             refusal = PlainTextResponse("forbidden", 403)
         elif not _open_to_all(scope["path"]) and not _signed_in(scope):
             refusal = reply(401, ok=False, msg="Sign in first.")
         else:
-            body = await _read(headers, receive)
-            if body is None:
-                refusal = reply(413, ok=False, msg="That is too large to save.")
+            try:
+                body = await asyncio.wait_for(_read(headers, receive), _BODY_SECONDS)
+                if body is None:
+                    refusal = reply(413, ok=False, msg="That is too large to save.")
+            except TimeoutError:
+                refusal = reply(408, ok=False, msg="The request never finished.")
         if refusal is not None:
             await refusal(scope, receive, send_with_headers)
             return
@@ -126,6 +139,12 @@ def _foreign(headers: Headers) -> bool:
         host = urllib.parse.urlsplit("//" + host_header).hostname or ""
     except ValueError:
         return True
+    # A page elsewhere, also one another program serves on this computer, may link
+    # here but not load anything.
+    if headers.get("sec-fetch-site") in ("same-site", "cross-site") and (
+        headers.get("sec-fetch-mode") != "navigate"
+    ):
+        return True
     origin = headers.get("origin")
     return host not in _LOCAL_HOSTS or (origin is not None and origin != f"http://{host_header}")
 
@@ -141,7 +160,17 @@ def _open_to_all(path: str) -> bool:
 
 
 def _signed_in(scope: Scope) -> bool:
-    return auth.valid(Request(scope).cookies.get(COOKIE, ""))
+    request = Request(scope)
+    cookie = request.cookies.get(COOKIE, "")
+    # Opened as a page of its own, where nothing can add the key. Public filings.
+    if scope["path"] == "/api/sedi-page":
+        return auth.known(cookie)
+    asking = "x-insight-poll" not in request.headers
+    return auth.valid(cookie, request.headers.get("x-insight-key", ""), using=asking)
+
+
+def _from_another_user(scope: Scope) -> bool:
+    return bool(peer.is_someone_else(tuple(scope["client"]), tuple(scope["server"])))
 
 
 async def _read(headers: Headers, receive: Receive) -> bytes | None:

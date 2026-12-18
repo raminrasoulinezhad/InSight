@@ -65,18 +65,29 @@ function bellBtn(type, d){
 //   controls  the search box's hint, for a tab that uses the shared filter row
 const VIEWS = {};
 
-// The session ended (12 hours unused, Lock now elsewhere, or a restart): a reload
-// shows the sign-in page. Not while something is being typed, which it would lose.
+// Every request carries the key landing.js or signing in kept. One made on a timer
+// says so with `poll`, or a page left open would keep itself signed in.
+// When the session has ended (12 hours unused, or a restart), the sign-in page
+// follows. Not while something is being typed, which that would lose.
 const plainFetch = globalThis.fetch;
-globalThis.fetch = async (...args) => {
-  const r = await plainFetch(...args);
+const signInPage = () => location.replace("/?signin=1");
+globalThis.fetch = async (url, {poll, ...opts} = {}) => {
+  const headers = {...opts.headers, "X-InSight-Key": localStorage.getItem("insight-key") || ""};
+  if (poll) headers["X-InSight-Poll"] = "1";
+  const r = await plainFetch(url, {...opts, headers});
   if (r.status === 401){
     if (document.querySelector("textarea"))
       toast("Signed out. Copy what you typed, then reload the page.");
-    else location.reload();
+    else signInPage();
   }
   return r;
 };
+
+// Lock now in one window empties the others at once, and within half a minute in
+// another browser.
+const lockNews = new BroadcastChannel("insight-lock");
+lockNews.onmessage = signInPage;
+setInterval(() => fetch("/api/session", {poll:true}).catch(() => {}), 30000);
 
 async function getJson(url){ return (await fetch(url)).json(); }
 

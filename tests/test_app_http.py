@@ -57,7 +57,12 @@ class Client:
 
     def __init__(self, base: str):
         self.base = base
-        self.headers = {"Cookie": f"insight_session={auth.new_session()}", "X-InSight": "1"}
+        mine = auth.new_session()
+        self.headers = {
+            "Cookie": f"insight_session={mine.cookie}",
+            "X-InSight-Key": mine.key,
+            "X-InSight": "1",
+        }
 
     def request(self, method: str, path: str, body=None):
         data = json.dumps(body).encode() if body is not None else None

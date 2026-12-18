@@ -26,9 +26,11 @@ import json
 import secrets
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import keyring
 import keyring.errors
@@ -43,6 +45,7 @@ _SERVICE = "com.raminrasoulinezhad.vault"
 _PURPOSE = "secrets"
 _VERSION = b"\x01"
 _ID, _NONCE, _TAG = 8, 12, 16
+COST = 2**17  # scrypt work per passphrase guess: 128 MB, a third of a second
 _KEYCHAIN_SECONDS = 60.0  # long enough for a person to answer its prompt
 
 _lock = threading.RLock()
@@ -163,7 +166,8 @@ def _key_id(blob: bytes) -> bytes:
     if len(blob) < 1 + _ID + _NONCE + _TAG:
         raise DamagedFile("too short")
     if blob[:1] != _VERSION:
-        raise DamagedFile("not a file this version can read")
+        # Not damage: setting it aside would lose what a newer InSight saved.
+        raise VaultLocked("The saved passwords need a newer InSight. Update it, then try again.")
     return blob[1 : 1 + _ID]
 
 
@@ -262,7 +266,18 @@ def delete(name: str) -> None:
 def remember(value: str) -> None:
     """Keep `value` out of the error log from now on."""
     if len(value) >= 6:
-        _revealed.add(value)
+        raw = value.encode()
+        _revealed.update(
+            {
+                value,
+                # The forms it takes in an address or a header.
+                urllib.parse.quote(value, safe=""),
+                urllib.parse.quote(value),
+                urllib.parse.quote_plus(value),
+                base64.b64encode(raw).decode().rstrip("="),
+                base64.urlsafe_b64encode(raw).decode().rstrip("="),
+            }
+        )
 
 
 def scrub(text: str) -> str:
@@ -275,8 +290,9 @@ def scrub(text: str) -> str:
 # ---- without a keychain, and on another computer ------------------------------
 
 
-def _wrapping_key(passphrase: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(passphrase.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26, dklen=32)
+def stretch(passphrase: str, salt: bytes, n: int) -> bytes:
+    """Slow on purpose, so a copied file does not give a passphrase away."""
+    return hashlib.scrypt(passphrase.encode(), salt=salt, n=n, r=8, p=1, maxmem=2048 * n, dklen=32)
 
 
 def keychain_works() -> bool:
@@ -289,36 +305,46 @@ def keychain_works() -> bool:
 
 
 def protect_with(passphrase: str) -> None:
-    """Where there is no keychain, keep the key wrapped with the passphrase."""
+    """Where there is no keychain, keep the key wrapped with the passphrase.
+
+    The old passphrase keeps working until `unlock` is given the new one: the
+    caller still has to save it, and that can fail.
+    """
     with _changing():
+        before: list[Any] = []
         if not is_wrapped():
             if keychain_works():
                 return
             if not _file().exists():
                 _start_with(secrets.token_bytes(32))
+        else:
+            before = json.loads(files.read_text(_wrapped_file()))["wraps"]
         key = _own_key()
-        salt = secrets.token_bytes(16)
-        nonce = secrets.token_bytes(_NONCE)
-        sealed = nonce + AESGCM(_wrapping_key(passphrase, salt)).encrypt(nonce, key, b"key")
-        files.write_json(
-            _wrapped_file(),
-            {"id": _id_of(key).hex(), "salt": salt.hex(), "key": sealed.hex()},
-        )
+        salt, nonce = secrets.token_bytes(16), secrets.token_bytes(_NONCE)
+        sealed = nonce + AESGCM(stretch(passphrase, salt, COST)).encrypt(nonce, key, b"key")
+        wrap = {"salt": salt.hex(), "n": COST, "key": sealed.hex()}
+        files.write_json(_wrapped_file(), {"id": _id_of(key).hex(), "wraps": [wrap, *before]})
 
 
 def unlock(passphrase: str) -> None:
-    """At sign-in: open a key `protect_with` wrapped. Nothing to do without one."""
+    """With the passphrase in use: open a key `protect_with` wrapped, and forget any
+    other passphrase that opened it. Nothing to do where there is a keychain."""
     if not is_wrapped():
         return
-    card = json.loads(files.read_text(_wrapped_file()))
-    sealed = bytes.fromhex(card["key"])
-    wrapping = _wrapping_key(passphrase, bytes.fromhex(card["salt"]))
-    try:
-        key = AESGCM(wrapping).decrypt(sealed[:_NONCE], sealed[_NONCE:], b"key")
-    except InvalidTag as exc:
-        raise VaultLocked("Saved keys were locked with a different passphrase.") from exc
-    with _lock:
-        _keys[_id_of(key)] = key
+    with _changing():
+        card = json.loads(files.read_text(_wrapped_file()))
+        for wrap in card["wraps"]:
+            sealed = bytes.fromhex(wrap["key"])
+            wrapping = stretch(passphrase, bytes.fromhex(wrap["salt"]), int(wrap["n"]))
+            try:
+                key = AESGCM(wrapping).decrypt(sealed[:_NONCE], sealed[_NONCE:], b"key")
+            except InvalidTag:
+                continue
+            _keys[_id_of(key)] = key
+            if len(card["wraps"]) > 1:
+                files.write_json(_wrapped_file(), {**card, "wraps": [wrap]})
+            return
+    raise VaultLocked("Saved keys were locked with a different passphrase.")
 
 
 def recovery_key() -> str:
@@ -362,4 +388,25 @@ def move_old_secrets() -> bool:
     """
     from . import ai, notify  # they keep their secrets here
 
-    return notify.move_password_out(paths.notify_file()) | ai.move_keys_out()
+    moved = notify.move_password_out(paths.notify_file()) | ai.move_keys_out()
+    if _file().exists():
+        _blank_old_copies()
+    return moved
+
+
+def _blank_old_copies() -> None:
+    """Take the secrets out of copies made before they were encrypted: the backups
+    of a move, and files set aside as unreadable. Nothing else in them changes."""
+    with _lock:
+        known = [json.dumps(value).encode() for value in _load().values() if len(value) >= 6]
+    folders = (paths.local_dir(), paths.app_dir())
+    copies = [p for folder in folders for p in folder.glob("*.unreadable-*") if p.is_file()]
+    for name in ("notify*.json*", "ai.json*"):
+        copies += [p for p in paths.backup_root().glob(f"*/{name}") if p.is_file()]
+    for path in copies:
+        with contextlib.suppress(OSError):  # the next start tries again
+            old = new = path.read_bytes()
+            for value in known:
+                new = new.replace(value, b'""')
+            if new != old:
+                files.write_bytes(path, new)

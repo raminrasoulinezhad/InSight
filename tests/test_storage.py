@@ -293,3 +293,53 @@ def test_abandoning_never_deletes_a_folder_marked_by_someone_else(home: Path, mo
 
     assert (first / "theirs.txt").read_text(encoding="utf-8") == "keep me"
     assert (first / storage.MARKER).is_file()
+
+
+def test_a_password_in_plain_text_is_never_copied_to_a_chosen_folder(home: Path) -> None:
+    _seed()
+    record = paths.local_dir() / "notify.json"
+    record.write_text('{"email": {"password": "old-mail-word"}}', encoding="utf-8")
+    dest = _mega(home)
+    with pytest.raises(storage.StorageError, match="passphrase"):
+        storage.relocate(dest)
+    assert not dest.exists() and not paths.backup_root().exists()
+    record.write_text('{"email": {}}', encoding="utf-8")
+    assert storage.relocate(dest)["ok"]
+
+
+@pytest.mark.parametrize("phase", ["copy", "switch"])
+def test_secrets_are_encrypted_around_an_unfinished_move(home: Path, monkeypatch, phase) -> None:
+    import argparse
+
+    from insight import app, vault
+
+    _seed()
+    dest = _mega(home)
+    real = storage._set_phase
+
+    def stop(job, new):
+        real(job, new)
+        if new == phase:
+            raise OSError("power cut")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(storage, "_set_phase", stop)
+        with pytest.raises(storage.StorageError):
+            storage.relocate(dest)
+    plain = '{"email": {"password": "old-mail-word"}}'
+    (paths.local_dir() / "notify.json").write_text(plain, encoding="utf-8")
+    if phase == "switch":  # checked already: both sides have it
+        (dest / "notify.json").write_text(plain, encoding="utf-8")
+
+    class NoServer:
+        def __init__(self, port: int) -> None: ...
+        def start(self) -> bool:
+            return False
+
+    monkeypatch.setattr(app, "Server", NoServer)
+    app._serve(argparse.Namespace(port=0, window=False, no_browser=True))
+    assert paths.app_dir() == dest
+    secret = vault.get("smtp/password")
+    assert secret and secret.reveal() == "old-mail-word"
+    left = [p for p in home.rglob("*") if p.is_file() and b"old-mail-word" in p.read_bytes()]
+    assert left == []

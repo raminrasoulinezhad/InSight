@@ -304,7 +304,7 @@ that works once.
 
 Set a passphrase under **Settings ▸ Security** and InSight asks for it when it opens.
 **🔒 Lock now** then appears beside the settings button. InSight also locks after 12 hours
-without use. When you first set the passphrase, it shows a **recovery key** once: write it
+without use, and once a week. When you first set the passphrase, it shows a **recovery key** once: write it
 down.
 
 - **Protects against:** other people using this computer, other devices on your network,

@@ -668,10 +668,34 @@ def test_passphrase_lock_and_sign_in(page) -> None:
     page.fill("#passphrase", "wrong one")
     page.press("#passphrase", "Enter")
     page.wait_for_selector("text=not the passphrase")
-    auth._next_try = 0.0
+    for wait in auth._waits.values():
+        wait.until = 0.0
     page.fill("#passphrase", "correct horse battery")
     page.press("#passphrase", "Enter")
     page.wait_for_selector(".company")
+
+
+def test_it_opens_signed_in_from_a_file_too(browser, served: str, tmp_path: Path) -> None:
+    # How it opens on a Mac: the browser counts this as another site's link.
+    start = tmp_path / "open.html"
+    start.write_text(f"<script>location.replace({json.dumps(served)})</script>", encoding="utf-8")
+    ctx = browser.new_context()
+    try:
+        p = ctx.new_page()
+        p.goto(start.as_uri())
+        p.wait_for_selector(".company")
+        assert "ticket" not in p.url
+    finally:
+        ctx.close()
+
+
+def test_lock_now_empties_the_other_windows(page) -> None:
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.wait_for_selector(".company")
+    page.click("#lock")
+    other.wait_for_selector("#signin-msg:not(:empty)")
+    assert "ABC Corp" not in other.content()
 
 
 def test_a_window_whose_session_ended_signs_in_again_but_keeps_typed_text(page) -> None:

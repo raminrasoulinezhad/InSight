@@ -12,10 +12,10 @@ import os
 from importlib import resources
 
 from fastapi import APIRouter, Request
-from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from .. import __version__, auth
-from .access import COOKIE, with_session
+from .access import COOKIE, MARK, set_cookie
 from .replies import reply
 
 router = APIRouter()
@@ -27,14 +27,26 @@ _WEBUI = resources.files("insight").joinpath("webui")
 
 @router.get("/")
 @router.get("/index.html")
-def index(request: Request, ticket: str = "", updated: str = "") -> Response:
+def index(request: Request, ticket: str = "", signin: str = "") -> Response:
     if ticket:
-        # Straight back here without it, so it does not stay in the address bar.
-        back = RedirectResponse("/?updated=1" if updated else "/", 303)
-        token = auth.redeem(ticket)
-        return with_session(back, token) if token else back
-    page = "index.html" if auth.valid(request.cookies.get(COOKIE, "")) else "signin.html"
+        return _landing(auth.redeem(ticket))
+    inside = not signin and auth.known(request.cookies.get(COOKIE, ""))
+    page = "index.html" if inside else "signin.html"
     return Response(_WEBUI.joinpath(page).read_bytes(), media_type="text/html")
+
+
+def _landing(entry: auth.Entry | None) -> Response:
+    """A page that keeps its key, then goes on to the app without the ticket in the
+    address. Not a redirect: the launcher may come from a file, and a browser holds
+    back a strict cookie all along a chain that another site started."""
+    key = entry.session.key if entry and entry.session else ""
+    page = _WEBUI.joinpath("landing.html").read_text(encoding="utf-8").replace("{key}", key)
+    response = Response(page, media_type="text/html")
+    if entry:
+        set_cookie(response, MARK, entry.mark)
+        if entry.session:
+            set_cookie(response, COOKIE, entry.session.cookie)
+    return response
 
 
 def _asset(folder: str, name: str, kind: str) -> Response:

@@ -12,6 +12,7 @@ as its own browser process and never disturbs the user's main browser.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import paths, profiles
+from . import files, paths, profiles
 
 
 def playwright_cache() -> Path:
@@ -92,12 +93,28 @@ def find_chrome() -> str | None:
     return None
 
 
+def doorway(url: str) -> str:
+    """What to start a browser with, for an address that signs it in.
+
+    Everyone on a Mac can read the command line of every program, so there the
+    address goes through a file only this user can read. Linux connections are
+    checked by user instead (web/peer.py), because a sandboxed browser may not be
+    allowed to read the file; Windows shows command lines to their own user only.
+    """
+    if sys.platform != "darwin":
+        return url
+    page = paths.local_dir() / "open.html"
+    script = f"<script>location.replace({json.dumps(url)})</script>"
+    files.write_text(page, f'<!DOCTYPE html><meta charset="utf-8">{script}')
+    return page.as_uri()
+
+
 def open_app_window(chrome: str, url: str) -> subprocess.Popen[bytes]:
     """Open `url` as a chromeless desktop window and return the process."""
     profile = paths.chrome_profile_dir()
     cmd = [
         chrome,
-        f"--app={url}",
+        f"--app={doorway(url)}",
         f"--user-data-dir={profile}",
         "--class=InSight",
         "--no-first-run",

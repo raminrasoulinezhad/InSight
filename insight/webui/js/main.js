@@ -296,7 +296,7 @@ function applyViewChrome(){
 // button, so an already-running job was invisible until the next click.
 async function resumeRefresh(){
   try {
-    const d = await (await fetch("/api/refresh/status")).json();
+    const d = await (await fetch("/api/refresh/status", {poll:true})).json();
     if (!d.running) return;
     setRefreshing(true, d.message || "Fetching…");
     if (!pollTimer) pollTimer = setInterval(pollRefresh, 1500);
@@ -305,11 +305,15 @@ async function resumeRefresh(){
 }
 
 // A launch that found an older InSight still running opens it with ?updated=1.
-// Dropped from the address, so a reload after the restart does not repeat it.
+// ?moved=1 means another program has InSight's usual address. Dropped from the
+// address bar, so a reload after the restart does not repeat either.
 function showUpdated(search){
-  if (!new URLSearchParams(search).has("updated")) return;
-  document.getElementById("updated").textContent =
-    "InSight was updated. Restart to finish: close all its windows, then open it again.";
+  const asked = new URLSearchParams(search);
+  if (!asked.has("updated") && !asked.has("moved")) return;
+  document.getElementById("updated").textContent = asked.has("updated")
+    ? "InSight was updated. Restart to finish: close all its windows, then open it again."
+    : "Another program is using InSight's usual address, so old tabs and bookmarks lead to it. "
+      + "Do not type your passphrase there.";
   history.replaceState(null, "", "/");
 }
 

@@ -37,7 +37,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any, TypedDict
 
-from . import files, paths
+from . import files, notify, paths
 from .files import make_private as _make_private
 
 MARKER = ".insight-transfer.json"
@@ -90,6 +90,12 @@ def status(msg: str = "") -> dict[str, Any]:
     }
 
 
+def is_checked() -> bool:
+    """Whether an unfinished move has checked its copy, so its files must not change."""
+    job = _read_job()
+    return job is not None and job["phase"] not in _PHASES_BEFORE_SWITCH
+
+
 def resume() -> dict[str, Any] | None:
     """Finish a move that a crash interrupted. Nothing to do when there is none."""
     with _PROCESS_LOCK:
@@ -120,6 +126,11 @@ def relocate(dest: Path | None) -> dict[str, Any]:
             where = "this computer" if dest is None else str(_resolve_target(dest))
             return status(f"Records are already kept in {where}.")
         target = _resolve_target(dest)
+        if dest is not None and notify.has_old_password(paths.notify_file()):
+            raise StorageError(
+                "Your email password is still saved unencrypted, and would be copied to that "
+                "folder. Set a passphrase in Settings, Security first. Nothing was moved."
+            )
         source = paths.app_dir().resolve()
         if not source.is_dir():
             raise StorageError(

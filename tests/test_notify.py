@@ -647,6 +647,31 @@ class TestThePasswordIsEncrypted:
         assert not (local / "notify-secrets.json").exists()
         assert notify.password(p) == "old-mail"
 
+    @pytest.mark.parametrize(
+        "change", [{"smtp_host": "mail.example.net"}, {"smtp_port": 25}, {"username": "x"}]
+    )
+    def test_another_server_needs_the_password_again(self, tmp_path, change):
+        p = tmp_path / "notify.json"
+        notify.save_settings(p, {"email": {"password": "mail-word", "username": "me"}})
+        shown = notify.public_config(p)["email"]
+        notify.save_settings(p, {"email": {**shown, "to": "a@example.com"}})  # fine
+        for email in ({**shown, **change}, change):
+            with pytest.raises(notify.UserError, match="password again"):
+                notify.save_settings(p, {"email": email})
+        assert notify.load_config(p)["email"]["smtp_host"] == "smtp.gmail.com"
+        notify.save_settings(p, {"email": {**shown, **change, "password": "new-word"}})
+        assert notify.password(p) == "new-word"
+
+    def test_a_failed_send_does_not_log_the_password(self, monkeypatch):
+        def refuse(cfg, *_):
+            raise OSError(f"bad login {cfg['password']}")
+
+        monkeypatch.setattr(notify, "send_email", refuse)
+        vault.remember("mail-word")
+        email = {"enabled": True, "username": "u", "to": "t", "password": "mail-word"}
+        _ok, err, channels = notify._deliver({"email": email}, "t", ["l"], "l", 1)
+        assert "mail-word" not in err + str(channels) and "***" in err
+
     def test_without_a_keychain_the_old_one_stays_and_works(self, tmp_path):
         keyring.set_keyring(Keyring())
         p = tmp_path / "notify.json"

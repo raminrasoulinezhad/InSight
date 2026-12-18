@@ -333,8 +333,8 @@ function storagePage(){
       <p class="hint">Left on this computer: ${esc((s.local || []).join(", "))}.
         A sync client rewriting a live browser profile can corrupt it.
         AI keys stay on this computer too.</p>
-      <p class="hint">Notification settings move with the records. That file contains
-        your email password.</p>
+      <p class="hint">Notification settings move with the records. Your
+        email password does not: it stays on this computer, encrypted.</p>
       <div class="frow">
         <button class="btn" id="storage-move" type="button">Move records to this folder</button>
         <button class="btn ghost" id="storage-local" type="button">Keep them on this computer</button>
@@ -530,6 +530,7 @@ async function postSecurity(action){
     const d = await (await fetch(url, {
       method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)})).json();
     if (!d.ok) return said(d.msg || "Could not save.");
+    if (d.key) localStorage.setItem("insight-key", d.key);
     STATE.recovery = d.recovery || "";
     await loadSecurity();
     renderSettings();
@@ -539,7 +540,8 @@ async function postSecurity(action){
 
 async function lockNow(){
   await fetch("/api/lock", {method:"POST"});
-  location.replace("/");  // a fresh page: nothing shown before stays in it
+  lockNews.postMessage("locked");
+  signInPage();  // a fresh page: nothing shown before stays in it
 }
 
 function renderSettings(){
