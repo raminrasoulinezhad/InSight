@@ -379,6 +379,7 @@ def test_another_user_is_refused_before_anything_else(browser_: Browser, monkeyp
         assert browser_.ask("GET", path)[0].status == 403
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such table")
 def test_a_connection_the_kernel_does_not_list_is_refused(monkeypatch, tmp_path: Path):
     tables = (tmp_path / "tcp", tmp_path / "tcp6")
     monkeypatch.setattr(peer, "_TABLES", tables)
