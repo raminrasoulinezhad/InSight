@@ -36,7 +36,7 @@ packages = ["insight"]
 # Ship the UI and the default watchlist as package data so the installed app
 # works with the source repo deleted.
 artifacts = [
-    "insight/webui/*",
+    "insight/webui/**/*",
     "insight/companies.default.json",
 ]
 

@@ -33,6 +33,25 @@ def index() -> Response:
         return PlainTextResponse("UI file webui/index.html not found", 500)
 
 
+def _asset(folder: str, name: str, kind: str) -> Response:
+    """One of the page's own files. Compared with what is there, never joined to
+    a path as given, so a name cannot lead anywhere else."""
+    for file in _WEBUI.joinpath(folder).iterdir():
+        if file.name == name:
+            return Response(file.read_bytes(), media_type=kind)
+    return PlainTextResponse("not found", 404)
+
+
+@router.get("/css/{name}")
+def stylesheet(name: str) -> Response:
+    return _asset("css", name, "text/css")
+
+
+@router.get("/js/{name}")
+def script(name: str) -> Response:
+    return _asset("js", name, "text/javascript")
+
+
 @router.get("/icon.png")
 @router.get("/favicon.ico")
 @router.get("/favicon.png")

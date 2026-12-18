@@ -15,7 +15,7 @@ from pathlib import Path
 
 from insight import settings
 
-INDEX_HTML = Path(__file__).parent.parent / "insight" / "webui" / "index.html"
+WEBUI = Path(__file__).parent.parent / "insight" / "webui"
 
 
 class TestLoad:
@@ -163,16 +163,13 @@ class TestStaysInStepWithTheUI:
     """The theme list exists in two places; neither is allowed to drift."""
 
     def _ui_theme_ids(self) -> set[str]:
-        # Scoped to <style>: prose and comments elsewhere in the file mention the
-        # same selector pattern, and only the stylesheet actually defines a theme.
-        html = INDEX_HTML.read_text(encoding="utf-8")
-        style = re.search(r"<style>(.*?)</style>", html, re.S).group(1)
+        style = (WEBUI / "css" / "themes.css").read_text(encoding="utf-8")
         return set(re.findall(r'\[data-theme="([a-z]+)"\]\s*\{', style))
 
     def test_backend_themes_match_the_stylesheet(self):
         assert set(settings.THEMES) == self._ui_theme_ids(), (
             "insight/settings.py THEMES and the [data-theme=…] blocks in "
-            "webui/index.html have diverged — the backend would reject a theme "
+            "webui/css/themes.css have diverged — the backend would reject a theme "
             "the picker offers, or accept one that renders as default."
         )
 
@@ -180,17 +177,17 @@ class TestStaysInStepWithTheUI:
         assert settings.DEFAULT_THEME in settings.THEMES
 
     def test_the_javascript_default_matches_the_backend(self):
-        html = INDEX_HTML.read_text(encoding="utf-8")
-        js_default = re.search(r'const DEFAULT_THEME = "([a-z]+)"', html).group(1)
+        js = (WEBUI / "js" / "settings.js").read_text(encoding="utf-8")
+        js_default = re.search(r'const DEFAULT_THEME = "([a-z]+)"', js).group(1)
         assert js_default == settings.DEFAULT_THEME
 
     def test_the_shelves_match_the_uis_modes(self):
         # The backend validates auto_dark/auto_light against these tuples while
         # the UI decides which shelf a click lands on from its own `mode`. If the
         # two disagree, a click is rejected by the server it was meant for.
-        html = INDEX_HTML.read_text(encoding="utf-8")
+        js = (WEBUI / "js" / "settings.js").read_text(encoding="utf-8")
         ui: dict[str, set[str]] = {"dark": set(), "light": set()}
-        for tid, mode in re.findall(r'\{id:"(\w+)",\s*mode:"(\w+)"', html):
+        for tid, mode in re.findall(r'\{id:"(\w+)",\s*mode:"(\w+)"', js):
             ui[mode].add(tid)
         assert ui["dark"] == set(settings.DARK_THEMES)
         assert ui["light"] == set(settings.LIGHT_THEMES)

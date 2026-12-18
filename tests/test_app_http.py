@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -132,6 +133,19 @@ class TestPageAndAssets:
         status, body = client.get("/favicon.ico")
         assert status == 200
         assert body[:4] == b"\x89PNG"
+
+    def test_every_file_the_page_asks_for_is_served(self, client: Client):
+        _, page = client.get("/")
+        urls = re.findall(r'(?:src|href)="(/(?:js|css)/[^"]+)"', page.decode())
+        assert len(urls) == 16
+        for url in urls:
+            assert client.get(url)[0] == 200, url
+
+    @pytest.mark.parametrize(
+        "path", ["/js/..%2Findex.html", "/js/../../app.py", "/css/%2e%2e", "/webui/index.html"]
+    )
+    def test_only_the_pages_own_files_are_served(self, client: Client, path: str):
+        assert client.get(path)[0] == 404
 
     def test_unknown_paths_404(self, client: Client):
         assert client.get("/nope")[0] == 404
