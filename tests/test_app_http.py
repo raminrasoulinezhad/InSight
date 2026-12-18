@@ -28,7 +28,7 @@ from typing import ClassVar
 
 import pytest
 
-from insight import __version__, app, paths
+from insight import __version__, app, jobs, paths
 
 
 def rec(ticker="ABC", name="Jane Doe", d="2026-06-01", shares=100):
@@ -98,8 +98,8 @@ def client(tmp_path: Path, monkeypatch) -> Iterator[Client]:
 
     # Every path the handler touches is redirected into tmp_path, so a test can
     # never read or write the developer's real app folder.
-    monkeypatch.setattr(app, "DATA_DIR", data)
-    monkeypatch.setattr(app, "CONFIG", config)
+    monkeypatch.setattr(paths, "data_dir", lambda: data)
+    monkeypatch.setattr(paths, "config_file", lambda: config)
     monkeypatch.setattr(paths, "notes_file", lambda: tmp_path / "notes.json")
     monkeypatch.setattr(paths, "nicknames_file", lambda: tmp_path / "nicknames.json")
     monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
@@ -452,8 +452,8 @@ class TestRefresh:
 
         def fake_refresh(source):
             started.set()
-            with app._refresh_lock:
-                app._refresh.update(running=False, finished=True, ok=True)
+            with jobs.lock:
+                jobs.job.update(running=False, finished=True, ok=True)
 
         monkeypatch.setattr(app, "_do_refresh", fake_refresh)
         status, d = client.post("/api/refresh")
@@ -469,8 +469,8 @@ class TestRefresh:
             assert status == 409 and d["started"] is False
         finally:
             release.set()
-            with app._refresh_lock:
-                app._refresh.update(running=False)
+            with jobs.lock:
+                jobs.job.update(running=False)
 
 
 def _headers(client: Client, path: str):
@@ -526,8 +526,8 @@ class TestSediRefreshWiring:
             json.dumps({"companies": [{"name": "ABC Corp", "exchange": "TSE", "ticker": "ABC"}]}),
             encoding="utf-8",
         )
-        monkeypatch.setattr(app, "CONFIG", config)
-        monkeypatch.setattr(app, "DATA_DIR", tmp_path / "data")
+        monkeypatch.setattr(paths, "config_file", lambda: config)
+        monkeypatch.setattr(paths, "data_dir", lambda: tmp_path / "data")
         monkeypatch.setattr(paths, "sedi_pages_dir", lambda: tmp_path / "sedi-pages")
         monkeypatch.setattr(paths, "interviews_file", lambda: tmp_path / "interviews.json")
         monkeypatch.setattr(paths, "insider_finds_file", lambda: tmp_path / "insider_finds.json")
@@ -550,13 +550,13 @@ class TestSediRefreshWiring:
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
         monkeypatch.setattr(app, "_finish_refresh", lambda *a, **k: None)
 
-        with app._refresh_lock:
-            app._refresh["message"] = ""
+        with jobs.lock:
+            jobs.job["message"] = ""
         app._do_refresh(source="sedi")
         # _do_refresh swallows exceptions into job state, so an exploding stub
         # would otherwise look exactly like a pass. ("ok" is no use here —
         # _finish_refresh is what sets it, and it is stubbed.)
-        assert not app._refresh["message"].startswith("Refresh failed"), app._refresh["message"]
+        assert not jobs.job["message"].startswith("Refresh failed"), jobs.job["message"]
         assert seen, "the scraper factory was never called"
         return seen
 
@@ -583,8 +583,8 @@ class TestInsiderSearchRoute:
 
     @pytest.fixture(autouse=True)
     def _quiet(self, monkeypatch):
-        with app._refresh_lock:
-            app._refresh.update(running=False, finished=False, ok=False, message="")
+        with jobs.lock:
+            jobs.job.update(running=False, finished=False, ok=False, message="")
         # Never launch a browser from a test.
         monkeypatch.setattr(app, "_do_insider_search", lambda name: None)
 
@@ -610,8 +610,8 @@ class TestInsiderSearchRoute:
             assert status == 409 and d["started"] is False
         finally:
             release.set()
-            with app._refresh_lock:
-                app._refresh.update(running=False)
+            with jobs.lock:
+                jobs.job.update(running=False)
 
     def test_the_result_starts_empty_for_a_new_search(self, client: Client):
         app._insider_result.update(name="Old", companies=[{"issuer_name": "stale"}])
@@ -937,8 +937,8 @@ class TestOneFetchButtonForBothSources:
             ),
             encoding="utf-8",
         )
-        monkeypatch.setattr(app, "CONFIG", config)
-        monkeypatch.setattr(app, "DATA_DIR", tmp_path / "data")
+        monkeypatch.setattr(paths, "config_file", lambda: config)
+        monkeypatch.setattr(paths, "data_dir", lambda: tmp_path / "data")
         monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path / "cache")
         monkeypatch.setattr(paths, "app_dir", lambda: tmp_path)
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
@@ -994,7 +994,7 @@ class TestOneFetchButtonForBothSources:
 
         def go(**kw):
             app._do_refresh(source="all", **kw)
-            return calls, dict(app._refresh)
+            return calls, dict(jobs.job)
 
         return go
 
@@ -1047,7 +1047,7 @@ class TestOneFetchButtonForBothSources:
         got = {}
         # The stub must end the job, or every later test inherits a running one.
         monkeypatch.setattr(
-            app, "_do_refresh", lambda s: (got.update(source=s), app._refresh.update(running=False))
+            app, "_do_refresh", lambda s: (got.update(source=s), jobs.job.update(running=False))
         )
         status, _ = client.post("/api/refresh?source=all")
         assert status == 202
@@ -1060,16 +1060,16 @@ class TestOneFetchButtonForBothSources:
 
 class TestABotCheckWaitingOnTheUserIsSaid:
     def test_the_notice_replaces_the_progress_line_and_is_flagged(self):
-        app._sedi_notice("SEDI needs you: solve the check")
-        assert app._refresh["attention"] is True
-        assert app._refresh["message"].startswith("SEDI needs you")
-        app._progress(3, 10, "Next Co")
-        assert app._refresh["attention"] is False, "progress resumes unflagged"
+        jobs.sedi_notice("SEDI needs you: solve the check")
+        assert jobs.job["attention"] is True
+        assert jobs.job["message"].startswith("SEDI needs you")
+        jobs.progress(3, 10, "Next Co")
+        assert jobs.job["attention"] is False, "progress resumes unflagged"
 
     def test_clearing_says_so(self):
-        app._sedi_notice("")
-        assert app._refresh["attention"] is False
-        assert "cleared" in app._refresh["message"]
+        jobs.sedi_notice("")
+        assert jobs.job["attention"] is False
+        assert "cleared" in jobs.job["message"]
 
 
 class TestPeoplePhaseOptimizations:
@@ -1123,8 +1123,8 @@ class TestPeoplePhaseOptimizations:
             },
         )
         hist_path = tmp_path / "sedi_history.json"
-        monkeypatch.setattr(app, "CONFIG", cfg_path)
-        monkeypatch.setattr(app, "DATA_DIR", data_dir)
+        monkeypatch.setattr(paths, "config_file", lambda: cfg_path)
+        monkeypatch.setattr(paths, "data_dir", lambda: data_dir)
         monkeypatch.setattr(paths, "notify_file", lambda: notify_path)
         monkeypatch.setattr(paths, "insider_finds_file", lambda: finds_path)
         monkeypatch.setattr(paths, "sedi_history_file", lambda: hist_path)
@@ -1195,8 +1195,8 @@ class TestPeoplePhaseOptimizations:
         notify.save_config(notify_path, {"alarms": []})
         data_dir = tmp_path / "data"
         data_dir.mkdir()
-        monkeypatch.setattr(app, "CONFIG", cfg_path)
-        monkeypatch.setattr(app, "DATA_DIR", data_dir)
+        monkeypatch.setattr(paths, "config_file", lambda: cfg_path)
+        monkeypatch.setattr(paths, "data_dir", lambda: data_dir)
         monkeypatch.setattr(paths, "insider_finds_file", lambda: finds_path)
         monkeypatch.setattr(paths, "notify_file", lambda: notify_path)
 

@@ -15,11 +15,10 @@ from pathlib import Path
 
 import pytest
 
-# The user's folders point at a throwaway one before any test imports insight.
-# Importing insight.app already seeds the sample watchlist wherever
-# paths.app_dir() points, and a test that forgets to isolate itself must never
-# reach the real records, the per-OS folder or the storage pointer. Linux and
-# Windows; on macOS the folders follow Path.home(), which tests patch per test.
+# The user's folders point at a throwaway one before any test imports insight: a
+# test that forgets to isolate itself must never reach the real records, the
+# per-OS folder or the storage pointer. Linux and Windows; on macOS the folders
+# follow Path.home(), which tests patch per test.
 _THROWAWAY = Path(tempfile.mkdtemp(prefix="insight-tests-"))
 for _var in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "APPDATA"):
     os.environ[_var] = str(_THROWAWAY / _var.lower())

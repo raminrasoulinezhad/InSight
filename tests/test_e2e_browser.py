@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from insight import app, paths
+from insight import app, jobs, paths
 
 playwright_api = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
 
@@ -88,8 +88,8 @@ def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(app, "DATA_DIR", data)
-    monkeypatch.setattr(app, "CONFIG", config)
+    monkeypatch.setattr(paths, "data_dir", lambda: data)
+    monkeypatch.setattr(paths, "config_file", lambda: config)
     monkeypatch.setattr(paths, "notes_file", lambda: tmp_path / "notes.json")
     monkeypatch.setattr(paths, "nicknames_file", lambda: tmp_path / "nicknames.json")
     monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
@@ -304,23 +304,23 @@ class TestTheScrapeProgressBar:
     def gate(self, monkeypatch):
         """Replace the scrape with one the test can hold open at a known point.
 
-        Progress goes through the real `app._progress`, so this exercises the
+        Progress goes through the real `jobs.progress`, so this exercises the
         genuine status route and the genuine polling loop — only the browser and
         the network are faked out.
         """
         release = threading.Event()
 
         def fake_refresh(source="all"):
-            app._progress(1, 3, "Beta Inc")  # one of three done -> 33%
+            jobs.progress(1, 3, "Beta Inc")  # one of three done -> 33%
             release.wait(timeout=15)
-            app._progress(3, 3, "")
-            with app._refresh_lock:
-                app._refresh.update(
+            jobs.progress(3, 3, "")
+            with jobs.lock:
+                jobs.job.update(
                     running=False, finished=True, ok=True, message="Done — test", done=3, label=""
                 )
 
-        with app._refresh_lock:  # never inherit another test's job state
-            app._refresh.update(
+        with jobs.lock:  # never inherit another test's job state
+            jobs.job.update(
                 running=False, finished=False, ok=False, message="", done=0, total=0, label=""
             )
         monkeypatch.setattr(app, "_do_refresh", fake_refresh)
@@ -408,11 +408,11 @@ class TestFindingAnInsidersCompanies:
                 ],
                 unresolved=["Tiny Venture Explorations Inc."],
             )
-            with app._refresh_lock:
-                app._refresh.update(running=False, finished=True, ok=True, message="Done — test")
+            with jobs.lock:
+                jobs.job.update(running=False, finished=True, ok=True, message="Done — test")
 
-        with app._refresh_lock:
-            app._refresh.update(running=False, finished=False, ok=False, message="")
+        with jobs.lock:
+            jobs.job.update(running=False, finished=False, ok=False, message="")
         monkeypatch.setattr(app, "_do_insider_search", fake)
 
     def _open(self, page):

@@ -51,6 +51,7 @@ from . import (
     autostart,
     instance,
     interviews,
+    jobs,
     notes,
     notify,
     paths,
@@ -64,164 +65,6 @@ from .issuers import add_to_watchlist, load_watchlist, remove_from_watchlist, se
 # The UI lives inside the package (importlib.resources) so it is available when
 # installed globally with the source repo deleted.
 _WEBUI = resources.files("insight").joinpath("webui")
-
-# Editable watchlist + scrape output live in the per-user app folder.
-# Rebound after a storage move so this process follows the new folder
-# without a restart. `paths` itself re-reads the pointer on every call;
-# these two are the copies a long-running server would otherwise keep.
-DATA_DIR = paths.data_dir()
-CONFIG = paths.config_file()
-
-
-def _rebind_paths() -> None:
-    global DATA_DIR, CONFIG
-    DATA_DIR = paths.data_dir()
-    CONFIG = paths.config_file()
-
-
-# ---- background refresh (re-scrape) job state ----
-_refresh_lock = threading.Lock()
-# done/total/label drive the progress bar. total==0 means "no countable work yet"
-# (starting up, discovering, or a cache-only run), and the UI shows an
-# indeterminate bar rather than a misleading 0%.
-_refresh = {
-    "running": False,
-    "message": "",
-    "finished": False,
-    "ok": False,
-    "date": None,
-    "done": 0,
-    "total": 0,
-    "label": "",
-    # Which source a combined fetch is on, e.g. "SEDI: ". Shown before the
-    # count, so "Fetching 3 of 107" says whose 107 it is.
-    "phase": "",
-    # One row per Fetch all stage, so the page can show all four at once.
-    # Empty for a single-source job, which keeps the one progress bar.
-    "phases": [],
-}
-
-
-_PHASE_BY_PREFIX = {
-    "SEDI: ": "SEDI",
-    "SEC EDGAR: ": "SEC EDGAR",
-    "Followed insiders: ": "Followed insiders",
-}
-
-
-def _phase_row(name: str) -> dict[str, Any] | None:
-    """Caller holds `_refresh_lock`."""
-    for row in _refresh.get("phases") or []:
-        if row.get("name") == name:
-            return row
-    return None
-
-
-def _begin_fetch_phases() -> None:
-    """Three rows, SEDI already at work."""
-    with _refresh_lock:
-        _refresh["phases"] = [
-            {
-                "name": "SEDI",
-                "state": "running",
-                "done": 0,
-                "total": 0,
-                "label": "",
-                "detail": "opening the browser",
-            },
-            {
-                "name": "SEC EDGAR",
-                "state": "waiting",
-                "done": 0,
-                "total": 0,
-                "label": "",
-                "detail": "",
-            },
-            {
-                "name": "Followed insiders",
-                "state": "waiting",
-                "done": 0,
-                "total": 0,
-                "label": "",
-                "detail": "",
-            },
-        ]
-
-
-def _mark_phase_running(name: str, done: int, total: int, label: str) -> None:
-    """Caller holds `_refresh_lock`. A finished row stays finished."""
-    row = _phase_row(name)
-    if row is None or row["state"] in ("done", "failed", "skipped"):
-        return
-    row.update(state="running", done=done, total=total, label=label)
-    if label:
-        row["detail"] = ""
-
-
-def _phase_counts(out: dict[str, Any]) -> str:
-    parts: list[str] = []
-    for key, word in (
-        ("fetched", "fetched"),
-        ("cached", "already up to date"),
-        ("failed", "failed"),
-    ):
-        n = int(out.get(key) or 0)
-        if n:
-            parts.append(f"{n} {word}")
-    return ", ".join(parts)
-
-
-def _finish_phase(name: str, out: dict[str, Any], n: int) -> None:
-    """Record how a Fetch all stage ended, for its own row."""
-    with _refresh_lock:
-        row = _phase_row(name)
-        if row is None:
-            return
-        err = str(out.get("error") or "")
-        if err.startswith("skipped"):
-            row.update(state="skipped", label="", detail="no SEC contact configured")
-            return
-        if err or out.get("stopped"):
-            row.update(
-                state="failed",
-                label="",
-                detail=err or str(out.get("stopped") or "failed"),
-            )
-            return
-        detail = _phase_counts(out)
-        accounted = int(out.get("fetched") or 0) + int(out.get("cached") or 0)
-        failed = int(out.get("failed") or 0)
-        state = "failed" if failed and not accounted else "done"
-        total = max(n, accounted, int(row.get("total") or 0))
-        if state == "done":
-            row.update(state=state, done=total, total=total, label="", detail=detail)
-        else:
-            row.update(state=state, label="", detail=detail)
-
-
-def _sedi_notice(message: str) -> None:
-    """SEDI's scraper asking for the user (or saying it no longer needs them).
-    Shown in place of the progress line, flagged so the page makes it stand out:
-    a bot check waiting on a person used to read as "Fetching 1 of 190"."""
-    with _refresh_lock:
-        _refresh["attention"] = bool(message)
-        _show_message(message or "SEDI: check cleared, continuing…")
-        row = _phase_row("SEDI")
-        if row is not None and row["state"] == "running":
-            row["detail"] = message or "check cleared, continuing"
-
-
-def _progress(done: int, total: int, label: str) -> None:
-    """Publish scrape progress for /api/refresh/status."""
-    with _refresh_lock:
-        _refresh.update(done=done, total=total, label=label, attention=False)
-        if total:
-            where = f" — {label}" if label else ""
-            phase = _refresh.get("phase") or ""
-            _show_message(f"{phase}Fetching {min(done + 1, total)} of {total}{where}")
-            name = _PHASE_BY_PREFIX.get(str(phase))
-            if name:
-                _mark_phase_running(name, done, total, label)
 
 
 # The insider search is a *browser* job, so it shares the refresh job slot rather
@@ -246,8 +89,8 @@ def _do_insider_search(name: str) -> None:
         from .scrape import write_outputs
         from .sedi import SediScraper
 
-        with _refresh_lock:
-            _refresh["message"] = (
+        with jobs.lock:
+            jobs.job["message"] = (
                 f"Opening SEDI for “{name}” — the browser pops up if a CAPTCHA appears…"
             )
         saved = finds.load(paths.insider_finds_file())
@@ -257,7 +100,7 @@ def _do_insider_search(name: str) -> None:
             profile_dir=paths.sedi_profile_dir(),
             capture_dir=paths.sedi_debug_dir(),
             history_path=paths.sedi_history_file(),
-            on_notice=_sedi_notice,
+            on_notice=jobs.sedi_notice,
         ) as sedi:
             if edgar is not None:
                 edgar.__enter__()
@@ -267,10 +110,10 @@ def _do_insider_search(name: str) -> None:
                 by_company: dict[str, list[Any]] = {}
                 for r in records:
                     by_company.setdefault(f"{r.exchange}:{r.ticker}", []).append(r)
-                write_outputs(by_company, DATA_DIR, date.today().isoformat(), source=tag)
+                write_outputs(by_company, paths.data_dir(), date.today().isoformat(), source=tag)
 
         result = finds.load(paths.insider_finds_file()).get(name) or finds.summarize([])
-        cfg = load_watchlist(CONFIG)
+        cfg = load_watchlist(paths.config_file())
         companies = [
             {**c, "on_watchlist": bool(c.get("resolved"))
              and in_watchlist(cfg, c.get("exchange", ""), c.get("ticker", ""))}
@@ -281,8 +124,8 @@ def _do_insider_search(name: str) -> None:
         )
         filings = sum(int(c["txn_count"]) for c in companies)
         found = sum(1 for c in companies if not c["on_watchlist"] and c["resolved"])
-        with _refresh_lock:
-            _refresh.update(
+        with jobs.lock:
+            jobs.job.update(
                 running=False,
                 finished=True,
                 ok=True,
@@ -292,12 +135,12 @@ def _do_insider_search(name: str) -> None:
                     if companies
                     else f"No SEDI filings found for “{name}”."
                 ),
-                done=_refresh["total"],
+                done=jobs.job["total"],
                 label="",
             )
     except Exception as e:
-        with _refresh_lock:
-            _refresh.update(
+        with jobs.lock:
+            jobs.job.update(
                 running=False,
                 finished=True,
                 ok=False,
@@ -348,7 +191,7 @@ def _fire_alarms() -> None:
     try:
         from .notify import evaluate_and_notify
 
-        evaluate_and_notify(paths.notify_file(), DATA_DIR)
+        evaluate_and_notify(paths.notify_file(), paths.data_dir())
     except Exception:
         traceback.print_exc()
 
@@ -383,8 +226,8 @@ def _finish_refresh(results, targets, run_date: str, outcome=None) -> None:
     """Shared refresh tail: fire alarms, then mark the job done with a summary."""
     _fire_alarms()
     ok, message = _refresh_summary(results, targets, outcome)
-    with _refresh_lock:
-        _refresh.update(
+    with jobs.lock:
+        jobs.job.update(
             running=False,
             finished=True,
             ok=ok,
@@ -394,7 +237,7 @@ def _finish_refresh(results, targets, run_date: str, outcome=None) -> None:
             message=message,
             # Full, not cleared: the bar reads 100% for the moment before it is
             # hidden, rather than snapping back to empty on the last poll.
-            done=_refresh["total"],
+            done=jobs.job["total"],
             label="",
         )
 
@@ -407,23 +250,10 @@ _FRESH_HOURS = 1.0
 
 def _watchlist_targets() -> list[dict[str, Any]]:
     return [
-        c for c in load_watchlist(CONFIG)["companies"] if not str(c.get("name", "")).startswith("_")
+        c
+        for c in load_watchlist(paths.config_file())["companies"]
+        if not str(c.get("name", "")).startswith("_")
     ]
-
-
-def _show_message(message: str) -> None:
-    """Caller holds `_refresh_lock`."""
-    _refresh["message"] = message
-
-
-def _set_phase(phase: str, message: str) -> None:
-    with _refresh_lock:
-        _refresh.update(phase=phase, done=0, total=0, label="", attention=False)
-        _show_message(message)
-        name = _PHASE_BY_PREFIX.get(phase)
-        row = _phase_row(name) if name else None
-        if row is not None and row["state"] == "waiting":
-            row.update(state="running", detail=message)
 
 
 def _sedi_phase(
@@ -445,7 +275,7 @@ def _sedi_phase(
         cache_dir=paths.cache_dir(),
         max_age_hours=max_age_hours,
         force=force,
-        on_progress=_progress,
+        on_progress=jobs.progress,
         scraper_factory=lambda: SediScraper(
             headless=False,
             profile_dir=paths.sedi_profile_dir(),
@@ -458,13 +288,13 @@ def _sedi_phase(
             capture_dir=paths.sedi_debug_dir(),
             # after a company's first full fetch, ask only for what is new
             history_path=paths.sedi_history_file(),
-            on_notice=_sedi_notice,
+            on_notice=jobs.sedi_notice,
         ),
         source="sedi",
         pause_s=SEDI_PAUSE_S,
         outcome=outcome,
     )
-    write_outputs(results, DATA_DIR, date.today().isoformat(), source="sedi")
+    write_outputs(results, paths.data_dir(), date.today().isoformat(), source="sedi")
     return results, canadian
 
 
@@ -525,7 +355,7 @@ def _search_insider(
     from .sedi import align_to_watchlist, resolve_tickers
 
     if watchlist is None:
-        watchlist = load_watchlist(CONFIG).get("companies") or []
+        watchlist = load_watchlist(paths.config_file()).get("companies") or []
     prior = saved.get(name) if name in saved and saved.get(name) else None
     known = [c.get("issuer_name", "") for c in (prior or {}).get("companies") or []]
     edgar_since = _edgar_since_for(prior)
@@ -588,7 +418,7 @@ def _search_insider(
             pkey = _person_key(name)
             base_recs = [
                 r
-                for r in load_all_records(DATA_DIR)
+                for r in load_all_records(paths.data_dir())
                 if _person_key(str(r.get("insider_name") or "")) == pkey
             ]
         else:
@@ -632,13 +462,13 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
     if not due:
         return names
 
-    watchlist = load_watchlist(CONFIG).get("companies") or []
+    watchlist = load_watchlist(paths.config_file()).get("companies") or []
     known_tickers = finds.known_tickers(saved)
     unresolved_session: set[str] = set()
     by_person: dict[str, list[dict[str, Any]]] | None = None
     if any(n in saved and saved.get(n) for n in due):
         by_person = {}
-        for r in load_all_records(DATA_DIR):
+        for r in load_all_records(paths.data_dir()):
             pkey = _person_key(str(r.get("insider_name") or ""))
             if pkey:
                 by_person.setdefault(pkey, []).append(r)
@@ -651,12 +481,12 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
         profile_dir=paths.sedi_profile_dir(),
         capture_dir=paths.sedi_debug_dir(),
         history_path=paths.sedi_history_file(),
-        on_notice=_sedi_notice,
+        on_notice=jobs.sedi_notice,
     ) as sedi:
         if edgar is not None:
             edgar.__enter__()
         for i, name in enumerate(due):
-            _progress(i, len(due), name)
+            jobs.progress(i, len(due), name)
             existing = by_person.get(_person_key(name), []) if by_person is not None else None
             try:
                 found, found_us = _search_insider(
@@ -684,12 +514,12 @@ def _people_phase(outcome: dict[str, Any], *, max_age_hours: float) -> list[str]
             except Exception as e:  # one person failing never costs the others
                 outcome["failed"] += 1
                 print(f"  [insider:{name}] ERROR: {type(e).__name__}: {e}")
-    _progress(len(due), len(due), "")
+    jobs.progress(len(due), len(due), "")
     today = date.today().isoformat()
     if canada:
-        write_outputs(canada, DATA_DIR, today, source="sedi_people")
+        write_outputs(canada, paths.data_dir(), today, source="sedi_people")
     if us:
-        write_outputs(us, DATA_DIR, today, source="edgar_people")
+        write_outputs(us, paths.data_dir(), today, source="edgar_people")
     return names
 
 
@@ -715,7 +545,7 @@ def _edgar_phase(
     cache = paths.cache_dir() / "edgar"
     on_sedi = {
         f"{r.get('exchange')}:{r.get('ticker')}"
-        for r in load_all_records(DATA_DIR)
+        for r in load_all_records(paths.data_dir())
         if r.get("source") == "sedi"
     }
     us = sec_registrants(targets, EdgarClient(contact(), cache).listings(), on_sedi)
@@ -725,7 +555,7 @@ def _edgar_phase(
         cache_dir=paths.cache_dir(),
         max_age_hours=max_age_hours,
         force=force,
-        on_progress=_progress,
+        on_progress=jobs.progress,
         scraper_factory=lambda: EdgarScraper(cache),
         source="edgar",
         outcome=outcome,
@@ -733,7 +563,7 @@ def _edgar_phase(
     new = [r.to_dict() for key in first for r in results.get(key) or []]
     if new:
         notify.absorb_into_baselines(paths.notify_file(), new)
-    write_outputs(results, DATA_DIR, date.today().isoformat(), source="edgar")
+    write_outputs(results, paths.data_dir(), date.today().isoformat(), source="edgar")
     return results, us
 
 
@@ -767,8 +597,8 @@ def _do_refresh(source: str = "all"):
             edgar_targets: list[dict[str, Any]] = []
             people: list[str] = []
             sec_ready = bool(contact())
-            _begin_fetch_phases()
-            _set_phase(
+            jobs.begin_fetch_phases()
+            jobs.set_phase(
                 "SEDI: ",
                 "Opening SEDI… a browser runs minimized; it pops up if a CAPTCHA needs solving.",
             )
@@ -779,10 +609,10 @@ def _do_refresh(source: str = "all"):
             except Exception as e:
                 sedi_out["error"] = f"{type(e).__name__}: {e}"
                 traceback.print_exc()
-            _finish_phase("SEDI", sedi_out, len(sedi_targets))
+            jobs.finish_phase("SEDI", sedi_out, len(sedi_targets))
             # EDGAR reads which companies SEDI covers, so it waits until that
             # snapshot is written.
-            _set_phase("SEC EDGAR: ", "Fetching US companies from SEC EDGAR…")
+            jobs.set_phase("SEC EDGAR: ", "Fetching US companies from SEC EDGAR…")
             if not sec_ready:
                 edgar_out["error"] = "skipped: set INSIGHT_SEC_CONTACT in .env"
             else:
@@ -793,8 +623,8 @@ def _do_refresh(source: str = "all"):
                 except Exception as e:
                     edgar_out["error"] = f"{type(e).__name__}: {e}"
                     traceback.print_exc()
-            _finish_phase("SEC EDGAR", edgar_out, len(edgar_targets))
-            _set_phase(
+            jobs.finish_phase("SEC EDGAR", edgar_out, len(edgar_targets))
+            jobs.set_phase(
                 "Followed insiders: ", "Searching SEDI and EDGAR for the insiders you follow…"
             )
             try:
@@ -802,7 +632,7 @@ def _do_refresh(source: str = "all"):
             except Exception as e:
                 people_out["error"] = f"{type(e).__name__}: {e}"
                 traceback.print_exc()
-            _finish_phase("Followed insiders", people_out, len(people))
+            jobs.finish_phase("Followed insiders", people_out, len(people))
             try:
                 from .edgar import EdgarClient
                 from .edgar import contact as sec_contact
@@ -815,7 +645,7 @@ def _do_refresh(source: str = "all"):
                     refresh_stakes(
                         paths.stakes_file(),
                         EdgarClient(sec_contact(), paths.cache_dir() / "edgar"),
-                        load_watchlist(CONFIG).get("companies") or [],
+                        load_watchlist(paths.config_file()).get("companies") or [],
                         paths.notify_file(),
                     )
             except Exception:
@@ -829,8 +659,8 @@ def _do_refresh(source: str = "all"):
             )
             message += _suggestion_note()
             _fire_alarms()
-            with _refresh_lock:
-                _refresh.update(
+            with jobs.lock:
+                jobs.job.update(
                     running=False,
                     finished=True,
                     ok=ok,
@@ -838,21 +668,21 @@ def _do_refresh(source: str = "all"):
                     date=run_date,
                     message=message,
                     phase="",
-                    done=_refresh["total"],
+                    done=jobs.job["total"],
                     label="",
                 )
             return
 
         outcome: dict[str, Any] = {}
-        _set_phase(
+        jobs.set_phase(
             "",
             "Opening a browser for SEDI — solve the CAPTCHA in that window if it appears…",
         )
         results, canadian = _sedi_phase(targets, outcome, force=True, max_age_hours=0)
         _finish_refresh(results, canadian, run_date, outcome)
     except Exception as e:
-        with _refresh_lock:
-            _refresh.update(
+        with jobs.lock:
+            jobs.job.update(
                 running=False,
                 finished=True,
                 ok=False,
@@ -866,7 +696,7 @@ def _suggestions() -> list[dict[str, Any]]:
     from . import finds
     from .issuers import in_watchlist, load_watchlist
 
-    cfg = load_watchlist(CONFIG)
+    cfg = load_watchlist(paths.config_file())
     return finds.suggestions(
         finds.load(paths.insider_finds_file()), lambda e, t: in_watchlist(cfg, e, t)
     )
@@ -1088,13 +918,13 @@ def _do_interview(job: dict) -> None:
         )
         from .aggregate import load_all_records
 
-        watchlist = interviews.load_watchlist(CONFIG)
+        watchlist = interviews.load_watchlist(paths.config_file())
         extraction = interviews.run_engine(
             engine,
             transcript,
             router=router,
             model=job.get("model") or "sonnet",
-            known=interviews.known_companies(load_all_records(DATA_DIR), watchlist),
+            known=interviews.known_companies(load_all_records(paths.data_dir()), watchlist),
             watchlist=watchlist,
             url=job["url"],
             vid=vid,
@@ -1125,7 +955,7 @@ def _note_target(c: dict) -> tuple[str, str]:
     exchange, ticker = c.get("exchange", ""), c.get("ticker", "")
     if c.get("matched_name"):
         # The watchlist entry is the authority on where the note goes.
-        for w in interviews.load_watchlist(CONFIG):
+        for w in interviews.load_watchlist(paths.config_file()):
             if w.get("name") == c["matched_name"]:
                 return w.get("exchange", ""), w.get("ticker", "")
     return exchange, ticker
@@ -1251,7 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
             # or a script written against it does not break.
             insiders = path in ("/api/insiders", "/api/people")
             view = (load_insiders_view if insiders else load_view)(
-                DATA_DIR, CONFIG, months=months, days=days
+                paths.data_dir(), paths.config_file(), months=months, days=days
             )
             if path == "/api/data":
                 view["sedi_pages"] = _sedi_page_keys()
@@ -1294,9 +1124,9 @@ class Handler(BaseHTTPRequestHandler):
             # status so a reload can still see it after the job ended.
             self._send_json(200, dict(_insider_result))
         elif path == "/api/refresh/status":
-            with _refresh_lock:
-                payload = dict(_refresh)
-                payload["phases"] = [dict(p) for p in (_refresh.get("phases") or [])]
+            with jobs.lock:
+                payload = dict(jobs.job)
+                payload["phases"] = [dict(p) for p in (jobs.job.get("phases") or [])]
             self._send_json(200, payload)
         elif path == "/api/interviews":
             self._send_json(
@@ -1341,18 +1171,18 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0) or 0)
             try:
                 candidate = json.loads(self.rfile.read(length) or b"{}")
-                added, msg = add_to_watchlist(CONFIG, candidate)
+                added, msg = add_to_watchlist(paths.config_file(), candidate)
                 self._send_json(200 if added else 409, {"added": added, "msg": msg})
             except Exception as e:
                 self._send_json(400, {"added": False, "msg": f"bad request: {e}"})
         elif parsed.path == "/api/refresh":
             qs = urllib.parse.parse_qs(parsed.query)
             source = "sedi" if qs.get("source", [""])[0].lower() == "sedi" else "all"
-            with _refresh_lock:
-                if _refresh["running"]:
-                    self._send_json(409, {"started": False, **_refresh})
+            with jobs.lock:
+                if jobs.job["running"]:
+                    self._send_json(409, {"started": False, **jobs.job})
                     return
-                _refresh.update(
+                jobs.job.update(
                     running=True,
                     finished=False,
                     ok=False,
@@ -1379,12 +1209,12 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 self._send_json(400, {"started": False, "msg": "an insider name is required"})
                 return
-            with _refresh_lock:
+            with jobs.lock:
                 # Shares the refresh slot: both drive the one SEDI browser.
-                if _refresh["running"]:
-                    self._send_json(409, {"started": False, **_refresh})
+                if jobs.job["running"]:
+                    self._send_json(409, {"started": False, **jobs.job})
                     return
-                _refresh.update(
+                jobs.job.update(
                     running=True,
                     finished=False,
                     ok=False,
@@ -1438,7 +1268,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json()
                 added, msg = add_to_watchlist(
-                    CONFIG,
+                    paths.config_file(),
                     {
                         "legal_name": str(body.get("name", "")),
                         "exchange": str(body.get("exchange", "")),
@@ -1526,7 +1356,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(502, {"ok": False, "msg": f"{type(e).__name__}: {e}"})
         elif parsed.path == "/api/alarms":
             try:
-                added, msg = notify.add_alarm(paths.notify_file(), self._read_json(), DATA_DIR)
+                added, msg = notify.add_alarm(
+                    paths.notify_file(), self._read_json(), paths.data_dir()
+                )
                 self._send_json(200 if added else 409, {"added": added, "msg": msg})
             except Exception as e:
                 self._send_json(400, {"added": False, "msg": f"bad request: {e}"})
@@ -1544,7 +1376,7 @@ class Handler(BaseHTTPRequestHandler):
 
         body = self._read_json()
         try:
-            companies = load_watchlist(CONFIG).get("companies") or []
+            companies = load_watchlist(paths.config_file()).get("companies") or []
             if body.get("remove"):
                 ok, msg = remove_holder(str(body.get("remove") or ""), paths.stakes_file())
                 code = 200 if ok else 404
@@ -1581,19 +1413,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "msg": f"{type(exc).__name__}: {exc}"})
 
     def _post_storage(self) -> None:
-        with _refresh_lock:
-            if _refresh["running"]:
+        with jobs.lock:
+            if jobs.job["running"]:
                 self._send_json(
                     409,
                     {"ok": False, "msg": "Wait until the current fetch finishes."},
                 )
                 return
-            _refresh["running"] = True
-            _refresh["message"] = "Moving records…"
+            jobs.job["running"] = True
+            jobs.job["message"] = "Moving records…"
         try:
             dest = _storage_destination(self._read_json())
             result = storage.relocate(dest)
-            _rebind_paths()
             self._send_json(200, result)
         except storage.StorageBusy as exc:
             self._send_json(409, {"ok": False, "msg": str(exc)})
@@ -1602,9 +1433,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json(500, {"ok": False, "msg": f"Move stopped: {type(exc).__name__}: {exc}"})
         finally:
-            with _refresh_lock:
-                _refresh["running"] = False
-                _refresh["message"] = ""
+            with jobs.lock:
+                jobs.job["running"] = False
+                jobs.job["message"] = ""
 
     def _read_json(self):
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -1623,7 +1454,7 @@ class Handler(BaseHTTPRequestHandler):
             exchange = qs.get("exchange", [""])[0]
             ticker = qs.get("ticker", [""])[0]
             try:
-                removed, msg = remove_from_watchlist(CONFIG, exchange, ticker)
+                removed, msg = remove_from_watchlist(paths.config_file(), exchange, ticker)
                 self._send_json(200 if removed else 404, {"removed": removed, "msg": msg})
             except Exception as e:
                 self._send_json(400, {"removed": False, "msg": f"bad request: {e}"})
@@ -1850,7 +1681,6 @@ def _serve(args: argparse.Namespace) -> int:
         return 1
     except storage.StorageError as exc:
         print(f"Storage move is unfinished: {exc}", file=sys.stderr)
-    _rebind_paths()
     # An install from before the split kept the email password in notify.json,
     # which moves with the records (often into a synced folder).
     with contextlib.suppress(Exception):
