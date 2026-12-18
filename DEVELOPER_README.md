@@ -1027,6 +1027,15 @@ insight/
   paths.py            per-user data / config / profile dirs (cross-platform)
   companies.default.json  seed watchlist, copied to the app folder on first run
   webui/              the single-page UI: index.html, css/, js/ (one file per tab)
+moneytor/         the portfolio engine; imports nothing of `insight` (a test checks)
+  domain/ aggregation/ fx/ tax/   accounts, holdings, Decimal money, USD<->CAD, tax fit
+  connectors/     Questrade and Wealthsimple, behind one protocol; the app supplies
+                  where tokens are kept (`TokenStore`)
+  service.py      log in and fetch everyone's accounts; the demo portfolio
+  persistence/    last portfolio (encrypted by the functions the app passes in), choices
+  presentation/   rows, donut slices, search and tax text for the page
+  reporting/      the portfolio as Markdown or PDF
+  config/         reads an old MoneyTor `.env`, for importing it once
 ```
 
 The editable watchlist and all output live in the per-user app folder, not the repo.
@@ -1039,8 +1048,8 @@ The editable watchlist and all output live in the per-user app folder, not the r
 uv sync --group dev            # pytest, ruff, mypy, …
 uv run pytest                  # everything, incl. the Node UI suite via a bridge
 node --test tests/webui/*.test.mjs   # the browser-UI suite alone
-uv run ruff check insight tests
-uv run mypy insight            # strict on the pure core; glue modules relaxed
+uv run ruff check insight moneytor tests
+uv run mypy insight moneytor   # strict on the pure core; glue modules relaxed
 ```
 
 Three layers, each covering what the one below it can't:
