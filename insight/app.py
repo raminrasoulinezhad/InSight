@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import signal
 import sys
 import threading
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 from . import __version__, auth, errors, files, instance, paths, storage, vault, window
 from .portfolio import import_old, service
@@ -140,8 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     claimed = instance.claim()
     if claimed is None:
         print(
-            "InSight is already running but not answering. Close it (or end its process), "
-            "then try again.",
+            "InSight is already running but not answering. If you just closed it, it may be "
+            "finishing a broker sign-in: wait two minutes before you end its process.",
             file=sys.stderr,
         )
         return 1
@@ -152,10 +154,37 @@ def main(argv: list[str] | None = None) -> int:
         return _import_moneytor(args.import_moneytor)
     if isinstance(claimed, instance.Running):
         return _open_running(claimed, args)
+    # Logging out, `kill` and closing the terminal close it like Ctrl+C, so that a
+    # broker login under way can save its new token.
+    closing: dict[str, Any] = {
+        "SIGINT": signal.default_int_handler,
+        "SIGTERM": signal.default_int_handler,
+    }
+    if signal.getsignal(getattr(signal, "SIGHUP", signal.SIGTERM)) != signal.SIG_IGN:
+        closing["SIGHUP"] = _terminal_gone  # not under `nohup`, which says to go on
+    before = _on_signals(closing)
     try:
         return _serve(args)
     finally:
         instance.withdraw()
+        _on_signals(before)
+
+
+def _on_signals(actions: dict[str, Any]) -> dict[str, Any]:
+    """Set what each signal does, where there is one. Returns what they did before."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    return {
+        name: signal.signal(getattr(signal, name), action)
+        for name, action in actions.items()
+        if hasattr(signal, name)
+    }
+
+
+def _terminal_gone(*_: object) -> None:
+    # Printing would fail from now on, and stop the closing halfway.
+    sys.stdout = sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+    raise KeyboardInterrupt
 
 
 def _encrypt_old_secrets() -> None:
@@ -188,10 +217,6 @@ def _serve(args: argparse.Namespace) -> int:
     for name in paths.RECORD_NAMES:
         files.make_private(paths.app_dir() / name)
     _encrypt_old_secrets()
-
-    if threading.current_thread() is threading.main_thread():
-        # Logging out or `kill` closes it like Ctrl+C, so a broker login can finish.
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     server = Server(args.port)
     if not server.start():
@@ -232,6 +257,8 @@ def _serve(args: argparse.Namespace) -> int:
             server.wait()
     except KeyboardInterrupt:
         print("\nShutting down.")
+    # Once is enough: a second signal would end it before a broker login is saved.
+    _on_signals(dict.fromkeys(("SIGINT", "SIGTERM", "SIGHUP"), signal.SIG_IGN))
     # First, so a launch from here on waits for this copy to end and starts its
     # own server, rather than opening a window on this one.
     instance.withdraw()

@@ -249,7 +249,9 @@ class Service:
         )
         choices = logins.choices()
         # Data that cannot be shown must not take the place of data that can.
-        page = serialize.dashboard(model(fetched, choices), fetched, private=choices.private)
+        # With everything private mode would leave out, since it can be turned off.
+        shown = model(fetched, choices._replace(private=False))
+        page = serialize.dashboard(shown, fetched, private=False)
         json.dumps(page, ensure_ascii=False).encode()
         with self._lock:
             self._now = fetched
@@ -311,7 +313,9 @@ class Service:
             if self._question is not None:
                 self._question.answer.put_nowait("")
                 self._question = None
-        self._signing_in.acquire(timeout=_LAST_SIGN_IN_SECONDS)
+        if not self._signing_in.acquire(blocking=False):
+            print("Finishing a broker sign-in before closing.", flush=True)
+            self._signing_in.acquire(timeout=_LAST_SIGN_IN_SECONDS)
         logins.Tokens().save_waiting()
 
 

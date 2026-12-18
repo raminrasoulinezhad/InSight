@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -133,15 +134,36 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 class TestClaim:
     @pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a program at once")
-    def test_logging_out_closes_it_properly(self, launcher: Launcher):
-        # A broker login under way must get to save its new token.
-        proc = launcher.start("--no-browser")
-        launcher.url()
+    @pytest.mark.parametrize("first", ["SIGTERM", "SIGINT", "SIGHUP"])
+    def test_closing_lets_a_broker_login_finish(self, launcher: Launcher, first: str):
+        # Logging out, Ctrl+C, closing the terminal; then more, from someone in a hurry.
+        saved = launcher.local / "saved"
+        program = f"""
+import pathlib, threading, time
+from insight import app
+from insight.portfolio import service
+began = threading.Event()
+def sign_in():
+    with service.live._signing_in:
+        began.set()
+        while not service.live._stopping:
+            time.sleep(0.01)
+        time.sleep(1.5)
+        pathlib.Path({str(saved)!r}).write_text("token")
+threading.Thread(target=sign_in, daemon=True).start()
+began.wait()
+raise SystemExit(app.main(["--no-browser"]))
+"""
+        proc = subprocess.Popen([sys.executable, "-c", program], env=launcher.env)
+        launcher.started.append(proc)
         assert _until(lambda: instance.ping(launcher.url()))
-        proc.terminate()
+        proc.send_signal(getattr(signal, first))
+        assert _until(lambda: not (launcher.local / "server.json").exists())
+        for again in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            proc.send_signal(again)
+            time.sleep(0.1)
         assert proc.wait(20) == 0
-        assert proc.stdout and "Shutting down" in proc.stdout.read()
-        assert not (launcher.local / "server.json").exists()
+        assert saved.read_text() == "token"
 
     def test_a_copy_that_never_answers_is_reported(
         self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

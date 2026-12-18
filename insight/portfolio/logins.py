@@ -90,7 +90,7 @@ def save(
     if password and not new.email:
         raise UserError("Enter the Wealthsimple email too.")
 
-    if new.email != old.email:
+    if new.email != old.email or password:  # a typed password starts a new session
         _drop_token(_WEALTHSIMPLE, new.id)
     if not new.email:
         vault.delete(_name(_WEALTHSIMPLE, new.id, "password"))
