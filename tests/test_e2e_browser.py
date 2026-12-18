@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from insight import auth, jobs, paths, refresh
+from test_portfolio import old  # noqa: F401  a fixture
 
 playwright_api = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
 
@@ -765,6 +766,31 @@ def test_portfolio_logins_in_settings(page) -> None:
     page.click("[data-page='portfolio']")
     page.click("[data-pf-drop='person']")
     page.wait_for_selector("#settings h3:has-text('Pat Example')", state="detached")
+
+
+def test_bringing_in_moneytor_says_what_happened_where_it_is_seen(page, old: Path) -> None:  # noqa: F811
+    """The button is at the end of a long page, and the answer used to be at its start."""
+    answers = [False, True]
+    page.on("dialog", lambda d: d.accept() if answers.pop(0) else d.dismiss())
+    page.set_viewport_size({"width": 1280, "height": 600})
+    _open_portfolio(page)
+    page.click("[data-pf='logins']")
+    for folder, said in (
+        ("/nowhere", "not MoneyTor's folder"),
+        (str(old), "Nothing was changed"),  # asked, and said no
+        (str(old), "People added: 2"),
+    ):
+        page.fill("#pf-folder", folder)
+        page.click("[data-pf-import] button")
+        _until(page, f'document.getElementById("pf-said").textContent.includes("{said}")')
+        assert (
+            page.evaluate(
+                """(() => { const at = document.getElementById('pf-said').getBoundingClientRect();
+            return document.elementFromPoint(at.x + 20, at.y + at.height / 2)?.id })()"""
+            )
+            == "pf-said"
+        ), f"{said}: not in sight"
+        page.locator("#pf-folder").scroll_into_view_if_needed()
 
 
 def test_every_tab_opens_within_the_policy(page) -> None:

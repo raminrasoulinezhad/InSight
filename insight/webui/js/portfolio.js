@@ -522,14 +522,18 @@ function pfTaxesPage(){
 // Saves, shows the page again, and says how it went. A refusal leaves the page as
 // it is, with what was typed, and so does `keep`.
 async function pfSave(work, keep){
-  const say = text => { const p = document.getElementById("pf-said"); if (p) p.textContent = text; };
+  const say = (text, bad) => {
+    const p = document.getElementById("pf-said");
+    if (p){ p.textContent = text; p.classList.toggle("bad", !!bad); }
+  };
+  say("Working…");
   try {
     const d = await work();
-    if (!d) return;
+    if (!d) return say("Nothing was changed.");
     if (!keep) await loadPfSettings();
     say(d.msg || "Saved.");
     if (STATE.view === "portfolio") await pfReload();
-  } catch(e){ say(e.message); toast(e.message); }
+  } catch(e){ say(e.message, true); }
 }
 
 async function pfImport(folder){
