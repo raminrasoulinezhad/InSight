@@ -16,7 +16,8 @@ const { indexInsiders, renderPerson } = ctx;
 const { nickOf, nameHtml, STATE } = lex;
 
 // Set per test: the page's own startup load replaces STATE.nicknames once it settles.
-beforeEach(() => {
+beforeEach(async () => {
+  await new Promise(setImmediate);
   STATE.nicknames = { "2176423 ONTARIO LTD": "Eric Sprott" };
 });
 

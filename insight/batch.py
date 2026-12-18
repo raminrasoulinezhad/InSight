@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .models import InsiderTransaction
 
 
@@ -63,7 +64,7 @@ def _read_cache(cache_dir: Path, key: str) -> dict[str, Any] | None:
     if not p.exists():
         return None
     try:
-        entry: dict[str, Any] = json.loads(p.read_text())
+        entry: dict[str, Any] = json.loads(files.read_text(p))
         return entry
     except (ValueError, OSError):
         return None
@@ -85,7 +86,7 @@ def _write_cache(cache_dir: Path, key: str, recs: list[InsiderTransaction]) -> N
         "scraped_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "records": [r.to_dict() for r in recs],
     }
-    _cache_path(cache_dir, key).write_text(json.dumps(entry, indent=2))
+    files.write_json(_cache_path(cache_dir, key), entry, indent=2)
 
 
 def _records_from_cache(entry: dict[str, Any]) -> list[InsiderTransaction]:

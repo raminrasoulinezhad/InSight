@@ -21,7 +21,7 @@ Records can be pointed at another folder (Settings, or storage.json in the
 per-OS folder). The pointer stays in the per-OS folder, so the app can still
 find its data when the chosen folder is a synced directory. Browser profiles
 stay in the per-OS folder: a sync client rewriting a live Chromium profile
-corrupts it. AI keys typed in Settings stay there too (`ai.json`): a secret
+corrupts it. Passwords and keys stay there too (`vault.py`): a secret
 does not belong in a folder that gets synced or backed up with the records.
 """
 
@@ -35,6 +35,8 @@ import time
 from importlib import resources
 from pathlib import Path
 from typing import Any
+
+from . import files
 
 _APP = "InSight"
 
@@ -67,8 +69,16 @@ LOCAL_NAMES: tuple[str, ...] = (
     "sedi-debug",
     "storage.json",
     "storage.lock",
+    "instance.lock",
+    "server.json",
+    "insight.log",
+    "insight.log.1",
     "ai.json",
     "notify-secrets.json",
+    "secrets.enc",
+    "vault-key.json",
+    "vault.lock",
+    "auth.json",
 )
 
 
@@ -88,6 +98,7 @@ def local_dir() -> Path:
         base = os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
         root = Path(base) / _APP
     root.mkdir(parents=True, exist_ok=True)
+    files.make_private(root)  # nobody else on this computer, whatever is inside
     return root
 
 
@@ -106,11 +117,7 @@ def storage_file() -> Path:
 
 
 def ai_file() -> Path:
-    """Which AI keys are on, and any key typed in Settings.
-
-    Stays in the per-OS folder. A key is a secret, so it is not copied into a
-    folder the user picked for their records, and it is not backed up with them.
-    """
+    """Which AI keys are on. The keys themselves are in the vault."""
     return local_dir() / "ai.json"
 
 
@@ -121,7 +128,7 @@ def read_storage_root() -> Path | None:
     invent a path, and it does not create the chosen folder.
     """
     try:
-        text = storage_file().read_text(encoding="utf-8")
+        text = files.read_text(storage_file())
     except OSError:
         return None
     try:
@@ -179,7 +186,7 @@ def config_file() -> Path:
     if cfg.exists() or read_storage_root() is not None or not app_dir().is_dir():
         return cfg
     default = resources.files("insight").joinpath("companies.default.json")
-    cfg.write_text(default.read_text(encoding="utf-8"), encoding="utf-8")
+    files.write_text(cfg, default.read_text(encoding="utf-8"))
     return cfg
 
 
@@ -305,15 +312,16 @@ def sedi_debug_dir() -> Path:
 
 
 def read_json(path: Path) -> Any:
-    """A saved JSON file, or None when it is missing or cannot be read.
+    """A saved JSON file, or None when it is missing or does not parse.
 
     A file that does not parse (a sync conflict, a hand edit) is moved aside to
     `<name>.unreadable-<time>` rather than read as empty: every caller saves its
     file back after a change, and an empty read would write over the only copy.
+    For the same reason a file that is there but cannot be opened raises.
     """
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = files.read_text(path)
+    except (FileNotFoundError, NotADirectoryError):
         return None
     try:
         return json.loads(text)

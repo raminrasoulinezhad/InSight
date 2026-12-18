@@ -123,20 +123,19 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
 
 ### B. Dead code
 - Python: `uv run --with vulture vulture insight --min-confidence 60`. Expected
-  false positives: `do_GET/do_POST/do_DELETE/log_message` (http.server calls
-  them), dataclass and TypedDict fields (stored or asserted by tests),
+  false positives: the route functions in `insight/web/` (FastAPI calls them), dataclass and TypedDict fields (stored or asserted by tests),
   constants used only by tests. Commented-out code: `uv run ruff check --select ERA insight`.
   (`print` is the CLI's output in scrape, sedi, batch and interviews: not debt.)
 - UI functions and top-level consts used only at their definition:
   ```bash
-  f=insight/webui/index.html
+  f=$(mktemp); cat insight/webui/index.html insight/webui/js/*.js > $f
   { grep -oE '^\s*(async )?function [A-Za-z_$][A-Za-z0-9_$]*' $f | awk '{print $NF}'
     grep -oE '^const [A-Za-z_$][A-Za-z0-9_$]*' $f | awk '{print $2}'; } | sort -u | \
     while read n; do [ "$(grep -ow -- "$n" $f | wc -l)" -le 1 ] && echo "$n"; done; true
   ```
-- CSS classes defined in `<style>` and named nowhere else, and API routes
+- CSS classes defined in `webui/css/` and named nowhere else, and API routes
   (`path == "/api/..."`, also `path in (...)`) that no `fetch("/api/...")` in
-  `index.html` calls. `/api/people` is a documented alias: keep it.
+  `webui/js/` calls. `/api/people` is a documented alias: keep it.
 - **References hide in strings.** Before calling anything dead, grep its name
   as a string: template literals (`` `tl-${m.cls}` `` builds `tl-buy`), `data-*`
   attributes and delegated `closest(".x")` handlers, route strings,
@@ -158,7 +157,7 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
   `os.fdopen(fd, "w")` lines are that pattern already). Snapshots, caches and
   debug pages written once by one process are fine.
 - No colour literal outside a `[data-theme]` block (the theme tests check
-  variables, not literals): `grep -nE '#[0-9a-fA-F]{3,8}\b|rgba?\(' insight/webui/index.html | grep -v -- '--[a-z0-9-]*:'`.
+  variables, not literals): `grep -nE '#[0-9a-fA-F]{3,8}\b|rgba?\(' insight/webui/css/*.css insight/webui/js/*.js | grep -v -- '--[a-z0-9-]*:'`.
 - `do_GET/do_POST/do_DELETE` each start with `if self._refused():`.
 - `paths.RECORD_NAMES` names every file the app keeps beside the records and
   never a secret (`ai.json`, `notify-secrets.json`).
@@ -173,21 +172,20 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
 - Step 1's watched test run is this lane's main check: a leak or an
   isolation-only failure is T1, never "flaky". Note every leaked file, not
   just the loudest: one leak can hide another.
-- Import-time side effects: a module-level call that creates a file (for
-  example `CONFIG = paths.config_file()` in `app.py` seeds a watchlist) runs
+- Import-time side effects: a module-level call that creates a file runs
   before any fixture. Find them with
   `grep -nE '^[A-Z_]+ = paths\.' insight/*.py`; the conftest guard is what
   keeps them harmless, so never remove it.
 - Alert tests date trades relative to today (`days_ago()` or an equivalent); a
   fixed date silently disables them once it passes `ALERT_HORIZON_DAYS`.
 - Coverage gaps that matter: notify, store, storage, stakes, sedi and edgar
-  parsing, llm routing. `scrape.py`'s CLI glue and `app.py` handlers are
+  parsing, llm routing. `scrape.py`'s CLI glue and `insight/web/` routes are
   covered through HTTP tests; low numbers there are expected.
 - Tests that assert nothing, are skipped, or duplicate another.
 
 ### E. Docs tell the truth
 - Modules: `for m in insight/*.py; do b=$(basename $m); [ $b = __init__.py ] || grep -q "  $b" CLAUDE.md || echo $b; done`.
-- Routes: compare app.py's routes with the route list in CLAUDE.md's Layout.
+- Routes: compare `insight/web/`'s routes with the route list in CLAUDE.md's Layout.
 - Commands and flags in CLAUDE.md, README.md and DEVELOPER_README.md exist
   (`uv run insight-scrape --help`, `uv run insight --help`).
 - Names of removed things in comments, docstrings, `.env.example` and docs:
@@ -210,7 +208,7 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
   `uv sync`, ruff, format, mypy, pytest. A difference needs the owner's yes.
 
 ### H. Shape (report only)
-- `wc -l insight/*.py insight/webui/index.html | sort -n | tail -5` and
+- `wc -l insight/*.py insight/webui/*/* | sort -n | tail -5` and
   `uv run ruff check --select PLR0915 --statistics insight`. A split is T4:
   list it, never do it during maintenance.
 

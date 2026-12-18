@@ -40,10 +40,7 @@ Design split:
 from __future__ import annotations
 
 import contextlib
-import json
-import os
 import re
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -56,7 +53,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 from playwright_stealth import Stealth
 
-from . import paths, profiles
+from . import files, paths, profiles
 from .batch import BotBlocked, BrowserGone
 from .models import InsiderTransaction, parse_int, parse_money, price_is_share_count
 from .paths import sedi_page_filename
@@ -1466,13 +1463,7 @@ class SediScraper:
             if query or old.get("query"):
                 entry["query"] = query or old["query"]
             history[key] = entry
-            self._history_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(
-                dir=self._history_path.parent, prefix=self._history_path.name + ".", suffix=".tmp"
-            )
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(history, fh, indent=1, sort_keys=True)
-            os.replace(tmp, self._history_path)
+            files.write_json(self._history_path, history, indent=1, sort_keys=True)
 
     # ------------------------------------------------------------------
     def fetch_insider(

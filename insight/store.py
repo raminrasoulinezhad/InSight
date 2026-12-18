@@ -36,15 +36,15 @@ replaces.
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
 from glob import glob
 from pathlib import Path
 from typing import Any
+
+from . import files
 
 Rec = dict[str, Any]
 KeyFn = Callable[[Rec], tuple[Any, ...]]
@@ -95,10 +95,11 @@ def _sig(path: Path) -> FileSig | None:
 
 def _read_store(path: Path) -> tuple[list[Rec], dict[str, FileSig]]:
     """Existing (records, manifest); empty on a missing, corrupt or stale-version
-    store — a bad store must only cost a rebuild, never an error."""
+    store: a bad store must only cost a rebuild. One that cannot be opened raises,
+    since a rebuild from the few snapshots kept would lose the history."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
+        raw = json.loads(files.read_text(path))
+    except (ValueError, FileNotFoundError):
         return [], {}
     if not isinstance(raw, dict) or raw.get("version") != STORE_VERSION:
         return [], {}
@@ -120,20 +121,12 @@ def _write_store(path: Path, records: list[Rec], manifest: dict[str, FileSig]) -
     the per-write temp name keeps two concurrent writers from clobbering each
     other's half-written file.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": STORE_VERSION,
         "folded": {name: list(sig) for name, sig in sorted(manifest.items())},
         "records": records,
     }
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, payload)
 
 
 def _fold(records: Iterable[Rec], incoming: Iterable[Rec], key_fn: KeyFn) -> list[Rec]:
@@ -174,7 +167,7 @@ def _sync_locked(data_dir: Path, key_fn: KeyFn) -> tuple[list[Rec], dict[str, Fi
 
     for snap, sig in pending:  # oldest → newest, so a later scrape wins
         try:
-            incoming = json.loads(snap.read_text(encoding="utf-8"))
+            incoming = json.loads(files.read_text(snap))
         except (ValueError, OSError):
             continue  # skip a corrupt/unreadable snapshot rather than fail
         if not isinstance(incoming, list):

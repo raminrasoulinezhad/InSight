@@ -16,20 +16,19 @@ Deliberately separate from notify.json: that holds notification credentials and
 alarm state, this holds harmless display preferences, and mixing the two would
 put a UI toggle in the same file as an SMTP password.
 
-THEMES must stay in step with the [data-theme="…"] blocks in webui/index.html —
+THEMES must stay in step with the [data-theme="…"] blocks in webui/css/themes.css —
 an id here with no stylesheet block yields an app painted with default colours.
 The UI test suite asserts the two lists match.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
+import re
 import threading
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .paths import read_json
 
 # Split by brightness, because "follow my system" needs to know which theme to
@@ -48,6 +47,9 @@ CLAUDE_MODELS = ("sonnet", "opus", "haiku")
 DEFAULT_THEME = "dark"
 DEFAULT_AUTO_DARK = "dark"
 DEFAULT_AUTO_LIGHT = "light"
+
+# Goes into a request header, so no spaces or line breaks. Blank clears it.
+_CONTACT = re.compile(r"([^\s@]+@[^\s@]+)?", re.ASCII)
 
 # Same reasoning as notes.py: read-modify-write from a threaded server.
 _WRITE_LOCK = threading.Lock()
@@ -77,6 +79,8 @@ def load_settings(path: Path) -> dict[str, Any]:
         "auto_light": pick("auto_light", LIGHT_THEMES, DEFAULT_AUTO_LIGHT),
         "interview_engine": pick("interview_engine", ENGINES, "free"),
         "claude_model": pick("claude_model", CLAUDE_MODELS, "sonnet"),
+        # The email the SEC asks every program to give it. Blank: from `.env`.
+        "sec_contact": str(raw.get("sec_contact") or ""),
     }
 
 
@@ -108,6 +112,10 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> tuple[bool, str]:
     if auto is not None and not isinstance(auto, bool):
         return False, "'auto' must be true or false."
 
+    contact = incoming.get("sec_contact")
+    if contact is not None and not (isinstance(contact, str) and _CONTACT.fullmatch(contact)):
+        return False, "That is not an email address."
+
     with _WRITE_LOCK:
         current = load_settings(path)
         for key, _allowed in fields:
@@ -115,18 +123,11 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> tuple[bool, str]:
                 current[key] = incoming[key]
         if auto is not None:
             current["auto"] = auto
+        if contact is not None:
+            current["sec_contact"] = contact
         _write(path, current)
     return True, "Saved."
 
 
 def _write(path: Path, settings: dict[str, Any]) -> None:
-    """Atomically replace the settings file (unique temp, then rename)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(settings, fh, indent=2)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, settings, indent=2)

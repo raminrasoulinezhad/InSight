@@ -48,13 +48,13 @@ test("every range option maps to a query the loader understands", () => {
   }
 });
 
-test("the tabs read Companies / Insiders / Graph / Stakes / Interviews / Alarms / Notifications / Chart", () => {
+test("the tabs read Portfolio / Companies / Insiders / Graph / Stakes / Interviews / Alarms / Notifications / Chart", () => {
   const tabs = [...html.matchAll(/<button data-view="(\w+)"[^>]*>([^<]+)<\/button>/g)].map((m) => [
     m[1],
     m[2],
   ]);
   assert.deepEqual(tabs, [
-    ["companies", "Companies"],
+    ["portfolio", "Portfolio"], ["companies", "Companies"],
     ["insiders", "Insiders"],
     ["graph", "Graph"],
     ["stakes", "Stakes"],

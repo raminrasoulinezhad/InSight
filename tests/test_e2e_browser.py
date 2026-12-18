@@ -25,13 +25,13 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from insight import app, paths
+from insight import auth, jobs, paths, refresh
 
 playwright_api = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
 
@@ -72,7 +72,7 @@ def _rec(name="Jane Doe", ticker="ABC", d="2026-06-01", shares=100):
 
 
 @pytest.fixture
-def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
+def served(server_url: str, tmp_path: Path, monkeypatch) -> Iterator[str]:
     """The real app, on an ephemeral port, with all state under tmp_path."""
     data = tmp_path / "data"
     data.mkdir()
@@ -88,8 +88,8 @@ def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(app, "DATA_DIR", data)
-    monkeypatch.setattr(app, "CONFIG", config)
+    monkeypatch.setattr(paths, "data_dir", lambda: data)
+    monkeypatch.setattr(paths, "config_file", lambda: config)
     monkeypatch.setattr(paths, "notes_file", lambda: tmp_path / "notes.json")
     monkeypatch.setattr(paths, "nicknames_file", lambda: tmp_path / "nicknames.json")
     monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
@@ -106,15 +106,16 @@ def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
         aggregate._records_cache.clear()
         aggregate._view_cache.clear()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    threading.Thread(
-        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    ).start()
-    try:
-        yield f"http://127.0.0.1:{httpd.server_address[1]}/"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    yield f"{server_url}?ticket={auth.new_ticket()}"
+
+
+def _until(page, expression: str) -> None:
+    """Playwright's wait_for_function runs its text with eval, which the page's
+    policy refuses; evaluate does not."""
+    deadline = time.monotonic() + 15
+    while not page.evaluate(expression):
+        assert time.monotonic() < deadline, f"never true: {expression}"
+        page.wait_for_timeout(30)
 
 
 @pytest.fixture
@@ -123,6 +124,11 @@ def page(browser, served: str) -> Iterator[object]:
     p = ctx.new_page()
     errors: list[str] = []
     p.on("pageerror", lambda e: errors.append(str(e)))
+    p.expose_function("blockedByPolicy", lambda e: errors.append(e))
+    p.add_init_script(
+        "addEventListener('securitypolicyviolation',"
+        " e => blockedByPolicy(`policy: ${e.violatedDirective} ${e.blockedURI}`))"
+    )
     p.goto(served)
     p.wait_for_selector(".company", timeout=15_000)
     try:
@@ -215,14 +221,12 @@ class TestDialogFocus:
         self._open(page)
         page.keyboard.press("Escape")
         # wait_for_selector waits for visibility, which a hidden dialog never is
-        page.wait_for_function(
-            "() => document.getElementById('settings').classList.contains('hidden')"
-        )
+        _until(page, "() => document.getElementById('settings').classList.contains('hidden')")
         assert page.evaluate("document.activeElement.id") == "settings-open"
 
     def test_alt_left_does_not_navigate_behind_the_dialog(self, page):
         page.click('#tabs button[data-view="insiders"]')
-        page.wait_for_function("() => STATE.view === 'insiders'")
+        _until(page, "() => STATE.view === 'insiders'")
         self._open(page)
         page.keyboard.press("Alt+ArrowLeft")
         assert page.evaluate("STATE.view") == "insiders"
@@ -232,9 +236,9 @@ class TestDialogFocus:
 class TestKeyboardNavigation:
     def test_alt_left_steps_back(self, page):
         page.click('#tabs button[data-view="insiders"]')
-        page.wait_for_function("() => STATE.view === 'insiders'")
+        _until(page, "() => STATE.view === 'insiders'")
         page.keyboard.press("Alt+ArrowLeft")
-        page.wait_for_function("() => STATE.view === 'companies'")
+        _until(page, "() => STATE.view === 'companies'")
         assert page.evaluate("STATE.nav.length") == 0
 
     def test_the_back_button_is_disabled_with_nowhere_to_go(self, page):
@@ -249,7 +253,7 @@ class TestRenderingAndLayout:
         page.click("#settings-open")
         page.wait_for_selector(".theme-card")
         page.click('.theme-card[data-theme-id="lemon"]')
-        page.wait_for_function("() => document.documentElement.dataset.theme === 'lemon'")
+        _until(page, "() => document.documentElement.dataset.theme === 'lemon'")
         after = page.evaluate("getComputedStyle(document.body).backgroundColor")
         assert after != before
         assert after == "rgb(255, 252, 230)", "the Lemon paper colour should actually be painted"
@@ -258,7 +262,7 @@ class TestRenderingAndLayout:
         page.click("#settings-open")
         page.wait_for_selector(".theme-card")
         page.click('.theme-card[data-theme-id="terminal"]')
-        page.wait_for_function("() => document.documentElement.dataset.theme === 'terminal'")
+        _until(page, "() => document.documentElement.dataset.theme === 'terminal'")
         font = page.evaluate("getComputedStyle(document.body).fontFamily")
         assert "mono" in font.lower(), font
 
@@ -304,26 +308,26 @@ class TestTheScrapeProgressBar:
     def gate(self, monkeypatch):
         """Replace the scrape with one the test can hold open at a known point.
 
-        Progress goes through the real `app._progress`, so this exercises the
+        Progress goes through the real `jobs.progress`, so this exercises the
         genuine status route and the genuine polling loop — only the browser and
         the network are faked out.
         """
         release = threading.Event()
 
         def fake_refresh(source="all"):
-            app._progress(1, 3, "Beta Inc")  # one of three done -> 33%
+            jobs.progress(1, 3, "Beta Inc")  # one of three done -> 33%
             release.wait(timeout=15)
-            app._progress(3, 3, "")
-            with app._refresh_lock:
-                app._refresh.update(
+            jobs.progress(3, 3, "")
+            with jobs.lock:
+                jobs.job.update(
                     running=False, finished=True, ok=True, message="Done — test", done=3, label=""
                 )
 
-        with app._refresh_lock:  # never inherit another test's job state
-            app._refresh.update(
+        with jobs.lock:  # never inherit another test's job state
+            jobs.job.update(
                 running=False, finished=False, ok=False, message="", done=0, total=0, label=""
             )
-        monkeypatch.setattr(app, "_do_refresh", fake_refresh)
+        monkeypatch.setattr(refresh, "do_refresh", fake_refresh)
         try:
             yield release
         finally:
@@ -343,10 +347,7 @@ class TestTheScrapeProgressBar:
 
     def test_it_fills_to_the_real_percentage_once_counting_starts(self, page, gate):
         page.click("#refresh")
-        page.wait_for_function(
-            "document.querySelector('#progress')?.getAttribute('aria-valuenow') === '33'",
-            timeout=10_000,
-        )
+        _until(page, "document.querySelector('#progress')?.getAttribute('aria-valuenow') === '33'")
         width = page.evaluate("getComputedStyle(document.querySelector('#progress-fill')).width")
         track = page.evaluate("getComputedStyle(document.querySelector('#progress')).width")
         assert 0.3 < float(width[:-2]) / float(track[:-2]) < 0.36, (width, track)
@@ -354,10 +355,7 @@ class TestTheScrapeProgressBar:
     def test_it_says_which_company_is_being_fetched(self, page, gate):
         # "Fetching 2 of 3" alone still leaves the user watching a silent window.
         page.click("#refresh")
-        page.wait_for_function(
-            "document.getElementById('refreshmsg').textContent.includes('Beta Inc')",
-            timeout=10_000,
-        )
+        _until(page, "document.getElementById('refreshmsg').textContent.includes('Beta Inc')")
         assert "2 of 3" in page.text_content("#refreshmsg")
 
     def test_it_goes_away_once_the_fetch_is_done(self, page, gate):
@@ -365,9 +363,7 @@ class TestTheScrapeProgressBar:
         page.wait_for_selector("#progress:not(.hidden)", timeout=5_000)
         gate.set()
         page.wait_for_selector("#progress.hidden", state="attached", timeout=10_000)
-        page.wait_for_function(
-            "document.querySelector('#progress').classList.contains('hidden')", timeout=10_000
-        )
+        _until(page, "document.querySelector('#progress').classList.contains('hidden')")
         assert page.locator("#refresh").is_disabled() is False, "the buttons must come back"
 
 
@@ -384,7 +380,7 @@ class TestFindingAnInsidersCompanies:
         """Replace the browser-driving job with one that publishes a result."""
 
         def fake(name):
-            app._insider_result.update(
+            refresh.insider_result.update(
                 name=name,
                 companies=[
                     {
@@ -408,12 +404,12 @@ class TestFindingAnInsidersCompanies:
                 ],
                 unresolved=["Tiny Venture Explorations Inc."],
             )
-            with app._refresh_lock:
-                app._refresh.update(running=False, finished=True, ok=True, message="Done — test")
+            with jobs.lock:
+                jobs.job.update(running=False, finished=True, ok=True, message="Done — test")
 
-        with app._refresh_lock:
-            app._refresh.update(running=False, finished=False, ok=False, message="")
-        monkeypatch.setattr(app, "_do_insider_search", fake)
+        with jobs.lock:
+            jobs.job.update(running=False, finished=False, ok=False, message="")
+        monkeypatch.setattr(refresh, "do_insider_search", fake)
 
     def _open(self, page):
         page.click("#tabs button[data-view='insiders']")
@@ -443,8 +439,8 @@ class TestFindingAnInsidersCompanies:
         self._open(page)
         page.wait_for_selector("#insider-find .add-btn", timeout=10_000)
         page.click("#insider-find .add-btn")
-        page.wait_for_function(
-            "!document.querySelector('#insider-find .add-btn')", timeout=10_000
+        _until(
+            page, "!document.querySelector('#insider-find .add-btn')"
         )  # the button becomes an "on watchlist" label
         saved = json.loads((tmp_path / "companies.json").read_text())
         assert any(c["ticker"] == "WRLG" for c in saved["companies"]), saved
@@ -452,9 +448,7 @@ class TestFindingAnInsidersCompanies:
     def test_escape_closes_it_and_returns_focus(self, page, stubbed):
         self._open(page)
         page.keyboard.press("Escape")
-        page.wait_for_function(
-            "document.getElementById('insider-find').classList.contains('hidden')", timeout=5_000
-        )
+        _until(page, "document.getElementById('insider-find').classList.contains('hidden')")
         assert page.evaluate("document.activeElement.dataset.findInsider") is not None
 
 
@@ -471,7 +465,7 @@ def test_tidy_dialog_removes_only_the_ticked_repeat(page, tmp_path: Path) -> Non
     page.check(".tidy-pick")
     page.click("#tidy-apply")
     page.wait_for_selector("#tidy.hidden", state="attached")
-    page.wait_for_function("!document.querySelector('.note-tidy')")
+    _until(page, "!document.querySelector('.note-tidy')")
     saved = json.loads((tmp_path / "notes.json").read_text(encoding="utf-8"))
     assert saved["TSE:ABC"] == f"{point}\n• Other"
 
@@ -501,7 +495,7 @@ def test_settings_run_summarizes_long_notes_one_company_at_a_time(
     assert page.is_checked(".tidy-pick[data-i='0']")
     assert not page.is_checked(".tidy-pick[data-i='1']")  # its number is not in the note
     page.click("#tidy-apply")
-    page.wait_for_function("document.querySelector('#tidy-title').textContent.includes('2 of 2')")
+    _until(page, "document.querySelector('#tidy-title').textContent.includes('2 of 2')")
     page.wait_for_selector(".tidy-row.add")
     page.click("#tidy-skip")
     page.wait_for_selector("#tidy.hidden", state="attached")
@@ -548,3 +542,409 @@ def test_interview_comments_are_reviewed_before_they_join_the_note(page, tmp_pat
     page.click(".iv-co-name .xnav")  # the company name opens it
     page.wait_for_selector(".company .ticker")
     assert page.locator(".company .ticker").first.inner_text() == "TSE:ABC"
+
+
+TABS = (
+    "portfolio",
+    "companies",
+    "insiders",
+    "graph",
+    "stakes",
+    "interviews",
+    "alarms",
+    "notifications",
+)
+
+
+def _holdings(said: str) -> dict[str, object]:
+    """One holding and one person, with `said` wherever a broker's words go."""
+    row = {"rank": 1, "symbol": said, "listings": [said, f"{said}2"], "name": said,
+           "sector": {"name": said, "text": said}, "asset_class": said, "quantity": said,
+           "value": {"amount": "1", "text": said}, "allocation": {"fraction": "1", "text": said},
+           "high_52w_gap": said, "price": said, "avg_cost": {"text": said, "partial": False},
+           "gain": said, "accounts": [{"bucket": said, "fraction": "1"}],
+           "tax_fit": {"text": said, "detail": [said]},
+           "chart_url": f"javascript:{said}"}  # fmt: skip
+    return {
+        "private": False,
+        "kpis": [{"title": said, "value": said, "subtitle": said}],
+        "rows": [row],
+        "people": [{"id": said, "name": said, "accounts": [{"id": said, "label": said}]}],
+        "freshness": {"as_of": said, "saved": True, "demo": False, "usd_cad": said,
+                      "guessed_rate": True},
+    }  # fmt: skip
+
+
+def _open_portfolio(page) -> None:
+    page.click("#tabs button[data-view='portfolio']")
+    page.wait_for_selector(".pf-table tbody tr")
+
+
+def test_portfolio_by_keyboard(page) -> None:
+    """On the invented portfolio a new installation shows."""
+    _open_portfolio(page)
+    symbols = ".pf-table tbody .c-symbol"
+    assert page.locator(symbols).first.inner_text() == "VFV"  # the largest
+    page.focus("[data-sort='symbol']")
+    page.keyboard.press("Enter")
+    _until(page, f"document.querySelector('{symbols}').textContent === 'AAPL'")
+    assert page.evaluate("document.activeElement.dataset.sort") == "symbol"
+
+    page.keyboard.press("Control+f")
+    page.keyboard.type("class: etf")
+    _until(page, f"document.querySelectorAll('{symbols}').length === 1")
+    assert page.evaluate("document.activeElement.id") == "pf-q", "typing lost the box"
+
+    page.focus(".pf-tax")
+    page.keyboard.press("Enter")
+    assert "Capital gains" in page.inner_text("#pf-tip")
+    page.keyboard.press("Escape")
+    assert not page.is_visible("#pf-tip")
+    assert page.evaluate("document.activeElement.className") == "pf-tax"
+
+    page.uncheck("[data-account='qt-tfsa-casey']")
+    _until(page, "document.querySelector('#pf-rows').textContent.includes('No holding')")
+    assert page.evaluate("document.querySelector('[data-person]').indeterminate")
+
+
+def test_portfolio_hides_every_amount_and_shows_them_again(page) -> None:
+    _open_portfolio(page)
+    assert "$3,100.00" in page.inner_html("#pf")
+    page.click("#pf-private")
+    _until(page, "document.getElementById('pf-private')?.textContent === 'Show numbers'")
+    # A market price is public. What is held, and what was paid for a GIC, is not.
+    for amount in ("9,501.52", "3,100.00", "2,000.00", "133.67", "1,500"):
+        assert amount not in page.content(), amount
+    assert "32.6%" in page.inner_text("#pf")
+    assert page.is_disabled("[data-report='pdf']")
+    page.click("#pf-private")
+    _until(page, "document.getElementById('pf')?.textContent.includes('$3,100.00')")
+
+
+def test_hiding_numbers_empties_every_window_even_when_the_reload_fails(page) -> None:
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.wait_for_selector(".company")
+    for window in (page, other):
+        _open_portfolio(window)
+        assert "$3,100.00" in window.inner_text("#feed")
+        window.route("**/api/portfolio?*", lambda r: r.fulfill(status=500, json={"ok": False}))
+    page.click("#pf-private")
+    for window in (page, other):
+        _until(window, "!document.getElementById('feed').textContent.includes('$')")
+    other.close()
+
+
+def test_charts_on_their_way_survive_a_search(page) -> None:
+    """Both were answered, in the order that used to lose the charts."""
+    _open_portfolio(page)
+    late: list[object] = []
+    page.route("**/api/portfolio/slices?*", lambda r: late.append(r))
+    page.uncheck("[data-account='ws-margin-casey']")
+    _until(page, "PF.asked.charts === 2")
+    page.fill("#pf-q", "vfv")
+    _until(page, "document.querySelectorAll('.pf-table tbody tr').length === 1")
+    for route in late:
+        route.continue_()
+    _until(page, "!document.querySelector('#pf-donut-1').textContent.includes('Margin')")
+
+
+def test_portfolio_chart_and_report(page) -> None:
+    asked: list[str] = []
+    page.route(
+        "https://s.tradingview.com/**",
+        lambda r: (asked.append(r.request.url), r.fulfill(body="chart")),
+    )
+    _open_portfolio(page)
+    with page.expect_download() as download:
+        page.click("[data-report='markdown']")
+    assert download.value.suggested_filename.endswith(".md")
+    page.click("[data-chart$='/TSX:SHOP/']")
+    page.wait_for_selector("#chart-frame")
+    assert "symbol=TSX%3ASHOP" in page.get_attribute("#chart-frame", "src")
+    assert "stockanalysis.com" in page.inner_html("#chart-else")
+    _until(page, "document.getElementById('back').disabled === false")
+    page.click("#back")
+    page.wait_for_selector(".pf-table")
+
+
+def test_portfolio_divider_moves_room_between_charts_and_table(page) -> None:
+    _open_portfolio(page)
+    height = "document.querySelector('.pf-donuts').offsetHeight"
+    before = page.evaluate(height)
+    line = page.locator("#pf-divider").bounding_box()
+    x, y = line["x"] + line["width"] / 2, line["y"] + line["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x, y + 80)
+    page.mouse.up()
+    page.mouse.move(x, y + 200)  # let go: it stays
+    dragged = page.evaluate(height)
+    assert before + 60 <= dragged <= before + 100
+    page.focus("#pf-divider")
+    page.keyboard.press("ArrowUp")
+    assert page.evaluate(height) < dragged
+    for _ in range(30):
+        page.keyboard.press("ArrowUp")
+    assert page.get_attribute("#pf-divider", "aria-valuenow") == "60"
+    page.reload()
+    page.wait_for_selector(".company")
+    _open_portfolio(page)
+    assert page.get_attribute("#pf-divider", "aria-valuenow") == "60"
+
+
+def test_portfolio_on_a_phone(page) -> None:
+    page.set_viewport_size({"width": 375, "height": 812})
+    _open_portfolio(page)
+    assert (
+        page.evaluate(
+            "Math.max(...[document.documentElement, feed].map(e => e.scrollWidth - e.clientWidth))"
+        )
+        <= 0
+    )
+    card = page.locator(".pf-table tbody tr").first
+    for said in ("VFV", "$3,100.00 CAD", "32.6%", "+24.0%"):
+        assert said in card.inner_text()
+    assert not card.locator(".c-sector").is_visible()
+    small = page.evaluate(
+        """[...document.querySelectorAll('#pf button, #pf select, #pf summary, #pf input')]
+           .filter(e => e.offsetParent && e.type !== 'checkbox' && e.offsetHeight < 44)
+           .map(e => e.outerHTML)"""
+    )
+    assert small == []
+
+
+def test_a_login_that_wants_a_code_asks_on_any_tab(page) -> None:
+    ask = {"id": "q1", "person": "Pat", "login": "Wealthsimple"}
+    now = {"running": True, "finished": False, "ok": False, "done": 1, "total": 3,
+           "label": "Pat", "error": "", "needs_otp": ask}  # fmt: skip
+    sent: list[object] = []
+    refused: list[str] = []
+
+    def answer(route) -> None:
+        if refused:
+            route.fulfill(status=400, json={"ok": False, "msg": refused.pop()})
+            return
+        sent.append(route.request.post_data_json)
+        now.update(running=False, finished=True, ok=True, needs_otp=None)
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/portfolio/refresh/status", lambda r: r.fulfill(json=now))
+    page.route("**/api/portfolio/otp", answer)
+    page.evaluate("pfPoll()")  # as after a reload in the middle of a refresh
+    page.wait_for_selector("#pf-otp-code:visible")
+    assert "Pat" in page.inner_text("#pf-otp-who")
+    page.keyboard.type("123")
+    page.wait_for_timeout(1300)  # a poll passes and leaves what is being typed
+    page.keyboard.type("456")
+    refused.append("Digits only.")
+    page.keyboard.press("Enter")
+    _until(page, "document.getElementById('pf-otp-msg').textContent === 'Digits only.'")
+    assert page.input_value("#pf-otp-code") == "123456", "a refused code can be corrected"
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#pf-otp", state="hidden")
+    assert sent == [{"id": "q1", "code": "123456"}]
+
+
+def test_portfolio_logins_in_settings(page) -> None:
+    _open_portfolio(page)
+    page.click("[data-pf='logins']")
+    form = page.locator("#settings form[data-person='']")
+    form.locator("[name='name']").fill("Pat Example")
+    form.locator("[name='email']").fill("pat@example.com")
+    form.locator("[type='submit']").click()
+    _until(page, "document.getElementById('pf-said').textContent.includes('password')")
+    assert form.locator("[name='name']").input_value() == "Pat Example", "what was typed is lost"
+    form.locator("[name='password']").fill("invented-pass")
+    form.locator("[type='submit']").click()
+    page.wait_for_selector("#settings h3:has-text('Pat Example')")
+    assert "invented-pass" not in page.content()
+    page.click("[data-page='taxes']")
+    page.wait_for_selector("[data-pf-range]")
+    page.once("dialog", lambda d: d.accept())
+    page.click("[data-page='portfolio']")
+    page.click("[data-pf-drop='person']")
+    page.wait_for_selector("#settings h3:has-text('Pat Example')", state="detached")
+
+
+def test_every_tab_opens_within_the_policy(page) -> None:
+    """The fixture fails on an uncaught error or anything the policy blocks."""
+    page.route("https://s.tradingview.com/**", lambda r: r.fulfill(body="chart"))
+    for tab in (*TABS, "chart"):
+        page.click(f"#tabs button[data-view='{tab}']")
+        _until(page, "!document.getElementById('feed').textContent.includes('Loading')")
+        assert "Failed to load" not in page.inner_text("#feed"), tab
+    page.click("#settings-open")
+    for button in page.locator("#settings [data-page]").all():
+        button.click()
+
+
+def test_the_policy_stops_a_script_that_got_into_the_page(browser, served: str) -> None:
+    ctx = browser.new_context()
+    p = ctx.new_page()
+    p.goto(served)
+    p.wait_for_selector(".company")
+    p.evaluate("feed.innerHTML = '<img src=x onerror=\"window.pwned=1\">'")
+    p.wait_for_timeout(300)
+    assert p.evaluate("window.pwned") is None
+    ctx.close()
+
+
+def test_hostile_names_and_notes_run_nothing_on_any_tab(
+    browser, served: str, tmp_path: Path
+) -> None:
+    """Every value below comes from a filing, a web search, an AI or the keyboard.
+
+    Escaping is checked by itself: the policy would stop the script anyway, so
+    the test looks for the element, not for what it did.
+    """
+    from datetime import date, timedelta
+
+    from insight import interviews, notify
+
+    bad = "\"'><img src=x onerror=window.pwned=1>"
+    day = (date.today() - timedelta(days=2)).isoformat()
+    row = _rec(name=f"Jane {bad}", d=day)
+    other = {**row, "ticker": "XYZ", "issuer_name": f"Xyz {bad}"}
+    row |= {"issuer_name": f"ABC {bad}", "insider_role": bad, "currency": bad}
+    data = tmp_path / "data" / "insider_2026-07-01.json"
+    data.write_text(json.dumps([row, other, {**other, "insider_name": f"Bob {bad}"}]), "utf-8")
+    (tmp_path / "companies.json").write_text(
+        json.dumps({"companies": [{"name": f"ABC {bad}", "exchange": "TSE", "ticker": "ABC"}]}),
+        encoding="utf-8",
+    )
+    (tmp_path / "notes.json").write_text(
+        json.dumps({"TSE:ABC": "\n".join(f"• point {i} {bad}" for i in range(9))}), "utf-8"
+    )
+    (tmp_path / "nicknames.json").write_text(
+        json.dumps({f"JANE {bad}".upper(): f"Nick {bad}"}), encoding="utf-8"
+    )
+    company = {"name": f"ABC {bad}", "exchange": "TSE", "ticker": "ABC", "heard_as": bad}
+    company |= {"bullets": [bad], "clue": bad, "name_confidence": "low", "at": f"javascript:{bad}"}
+    interviews.save_extraction(
+        {"video_id": bad, "title": bad, "speaker": bad, "published": bad,
+         "companies": [company, {**company, "on_watchlist": True}]},
+        tmp_path / "interviews.json",
+    )  # fmt: skip
+    for who in ("Jane", "Bob"):
+        alarm = {"type": "person", "name": f"{who} {bad}", "label": f"{who} {bad}"}
+        assert notify.add_alarm(tmp_path / "notify.json", alarm, tmp_path / "data")[0]
+    entry = {"index": 1, "time": f"{day}T10:00:00+00:00", "kind": "alarm", "label": bad,
+             "title": bad, "lines": [bad], "trades": [row], "delivered": False,
+             "channels": [{"channel": bad, "ok": False, "error": bad}]}  # fmt: skip
+    (tmp_path / "notifications.log").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    holding = {"issuer_name": bad, "exchange": bad, "ticker": bad, "shares": 1, "value": 1}
+    holder = {"name": bad, "kind": "institution", "period": bad, "filed": bad,
+              "positions": [holding]}  # fmt: skip
+
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    p = ctx.new_page()
+    p.route("**/api/portfolio?*", lambda r: r.fulfill(json=_holdings(bad)))
+    p.route(
+        "**/api/portfolio/slices?*",
+        lambda r: r.fulfill(
+            json={"modes": [bad], "slices": [{"label": bad, "fraction": "1", "detail": bad}]}
+        ),
+    )
+    p.route("**/api/stakes", lambda r: r.fulfill(
+        json={"holders": [holder], "filers": [{"name": bad}], "filer_period": bad}))  # fmt: skip
+    p.route("**/api/search*", lambda r: r.fulfill(
+        json={"candidates": [{"legal_name": bad, "exchange": bad, "ticker": bad,
+                              "country": bad, "type": bad}]}))  # fmt: skip
+    p.goto(served)
+    p.wait_for_selector(".company")
+
+    def clean(where: str) -> None:
+        assert p.locator("img[src='x']").count() == 0, where
+        assert p.locator("a[href^='javascript']").count() == 0, where
+
+    p.locator(".note-btn").first.click()
+    clean("note editor")
+    for tab in TABS:
+        p.click(f"#tabs button[data-view='{tab}']")
+        _until(p, f"STATE.view === '{tab}'")
+        _until(p, "document.getElementById('feed').textContent.includes('onerror')")
+        clean(tab)
+    p.click("#tabs button[data-view='companies']")
+    p.click("#addtoggle")
+    p.fill("#addq", "anything")
+    p.wait_for_selector(".cand")
+    clean("company search")
+    assert p.evaluate("window.pwned") is None
+    ctx.close()
+
+
+def test_passphrase_lock_and_sign_in(page) -> None:
+    page.click("#settings-open")
+    page.click("#settings-nav [data-page='security']")
+    page.fill("#pass-new", "correct horse battery")
+    page.fill("#pass-again", "correct horse typo")
+    page.click("[data-security='change']")
+    assert "differ" in page.inner_text("#security-msg")
+    page.fill("#pass-again", "correct horse battery")
+    page.click("[data-security='change']")
+    page.wait_for_selector("text=Write down your recovery key")
+    page.click("#settings-close")
+    page.click("#settings-open")
+    assert page.locator("text=Write down your recovery key").count() == 0
+    page.click("#settings-close")
+
+    page.click("#lock")
+    page.wait_for_selector("#passphrase")
+    assert "ABC Corp" not in page.content()
+    page.fill("#passphrase", "wrong one")
+    page.press("#passphrase", "Enter")
+    page.wait_for_selector("text=not the passphrase")
+    for wait in auth._waits.values():
+        wait.until = 0.0
+    page.fill("#passphrase", "correct horse battery")
+    page.press("#passphrase", "Enter")
+    page.wait_for_selector(".company")
+
+
+def test_it_opens_signed_in_from_a_file_too(browser, served: str, tmp_path: Path) -> None:
+    # How it opens on a Mac: the browser counts this as another site's link.
+    start = tmp_path / "open.html"
+    start.write_text(f"<script>location.replace({json.dumps(served)})</script>", encoding="utf-8")
+    ctx = browser.new_context()
+    try:
+        p = ctx.new_page()
+        p.goto(start.as_uri())
+        p.wait_for_selector(".company")
+        assert "ticket" not in p.url
+    finally:
+        ctx.close()
+
+
+def test_a_page_whose_server_is_gone_asks_nothing_more(page) -> None:
+    page.route("**/api/**", lambda route: route.abort())
+    page.evaluate("checkOpen()")
+    page.wait_for_selector("text=InSight has closed")
+    assert "ABC Corp" not in page.content()
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url))
+    page.evaluate("checkOpen()")
+    page.evaluate("getJson('/api/security').catch(() => {})")
+    assert asked == []
+
+
+def test_lock_now_empties_the_other_windows(page) -> None:
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.wait_for_selector(".company")
+    page.click("#lock")
+    other.wait_for_selector("#signin-msg:not(:empty)")
+    assert "ABC Corp" not in other.content()
+
+
+def test_a_window_whose_session_ended_signs_in_again_but_keeps_typed_text(page) -> None:
+    page.locator(".note-btn").first.click()
+    page.wait_for_selector("textarea")
+    auth.end_sessions()
+    page.keyboard.type("half a thought")
+    page.evaluate("getJson('/api/security').catch(() => {})")
+    page.wait_for_selector("text=Copy what you typed")
+    assert "half a thought" in page.input_value("textarea")
+    page.keyboard.press("Escape")
+    page.evaluate("getJson('/api/security').catch(() => {})")
+    page.wait_for_selector("text=Open InSight from its icon")

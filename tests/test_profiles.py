@@ -14,9 +14,16 @@ CAPTCHA by hand again. Everything else in these tests is secondary to that.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
+import pytest
+
 from insight import profiles
+
+# Chromium makes this link on Linux and macOS only. (And the pid check would
+# send Ctrl+C to the test run on Windows.)
+singleton_lock = pytest.mark.skipif(sys.platform == "win32", reason="no SingletonLock there")
 
 
 def make_profile(root: Path) -> Path:
@@ -94,7 +101,7 @@ class TestReclaim:
         before = sum(p.stat().st_size for p in prof.rglob("*") if p.is_file())
         removed, freed = profiles.prune_profile(prof)
         after = sum(p.stat().st_size for p in prof.rglob("*") if p.is_file())
-        assert "Default/Cache" in removed
+        assert str(Path("Default/Cache")) in removed
         assert freed == before - after, "the reported figure must match what left the disk"
 
     def test_is_idempotent(self, tmp_path: Path):
@@ -132,11 +139,13 @@ class TestInUseGuard:
         prof = make_profile(tmp_path / "p")
         assert profiles.in_use(prof) is False
 
+    @singleton_lock
     def test_a_lock_naming_a_live_process_is_in_use(self, tmp_path: Path):
         prof = make_profile(tmp_path / "p")
         (prof / "SingletonLock").symlink_to(f"thishost-{os.getpid()}")
         assert profiles.in_use(prof) is True
 
+    @singleton_lock
     def test_a_stale_lock_from_a_crash_is_ignored(self, tmp_path: Path):
         prof = make_profile(tmp_path / "p")
         # a pid that cannot be running: find one nothing owns
@@ -152,11 +161,13 @@ class TestInUseGuard:
         (prof / "SingletonLock").symlink_to(f"thishost-{dead}")
         assert profiles.in_use(prof) is False
 
+    @singleton_lock
     def test_an_unparseable_lock_errs_toward_in_use(self, tmp_path: Path):
         prof = make_profile(tmp_path / "p")
         (prof / "SingletonLock").symlink_to("something-unexpected")
         assert profiles.in_use(prof) is True
 
+    @singleton_lock
     def test_a_live_profile_is_not_pruned(self, tmp_path: Path):
         prof = make_profile(tmp_path / "p")
         (prof / "SingletonLock").symlink_to(f"thishost-{os.getpid()}")
@@ -164,6 +175,17 @@ class TestInUseGuard:
         assert removed == [profiles.IN_USE] and freed == 0
         assert (prof / "Default/Cache/data_0").exists(), "cache must survive a live browser"
 
+    def test_on_windows_chromes_own_lock_file_marks_a_live_profile(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """There is no SingletonLock there, so it used to read as closed."""
+        monkeypatch.setattr(profiles.sys, "platform", "win32")
+        prof = make_profile(tmp_path / "p")
+        assert profiles.in_use(prof) is False
+        (prof / "lockfile").touch()
+        assert profiles.prune_profile(prof) == ([profiles.IN_USE], 0)
+
+    @singleton_lock
     def test_the_guard_can_be_overridden(self, tmp_path: Path):
         prof = make_profile(tmp_path / "p")
         (prof / "SingletonLock").symlink_to(f"thishost-{os.getpid()}")

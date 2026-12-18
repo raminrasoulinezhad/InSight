@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 # Cap the on-disk HTTP cache. Chromium treats this as a soft limit, but it is
@@ -109,7 +110,12 @@ def in_use(profile_dir: Path) -> bool:
     Errs toward "in use": a lock we cannot interpret is treated as live, since
     skipping a cleanup costs disk while a wrong guess costs a broken session.
     A lock left behind by a crash names a dead pid and is correctly ignored.
+
+    Windows has no such link. There Chromium holds a plain `lockfile` open with
+    delete-on-close, so the file is there exactly as long as the browser runs.
     """
+    if sys.platform == "win32":
+        return (profile_dir / "lockfile").exists()
     try:
         target = os.readlink(profile_dir / "SingletonLock")
     except OSError:

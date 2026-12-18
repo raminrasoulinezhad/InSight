@@ -607,9 +607,10 @@ actual insider data. Nobody would guess that's where their disk went.
 - Cleanup also runs by itself after a SEDI scrape and when the `--window` app
   closes — both points where that browser has definitely exited.
 - A profile a browser still has open is detected via Chromium's `SingletonLock` (a
-  symlink naming the live pid) and skipped; a lock naming a dead pid is a crash
-  leftover and ignored. The check errs toward "in use": skipping a cleanup costs
-  disk, a wrong guess costs a broken session.
+  symlink naming the live pid; on Windows, the `lockfile` it holds open) and
+  skipped; a lock naming a dead pid is a crash leftover and ignored. The check
+  errs toward "in use": skipping a cleanup costs disk, a wrong guess costs a
+  broken session.
 
 ### Delisted companies
 
@@ -705,15 +706,15 @@ a picker — when a name is ambiguous you choose, it never silently guesses.
 
 ## The application window
 
-A self-contained local web app — the server is Python stdlib only, no X11 needed —
+A self-contained local web app — the server is FastAPI on uvicorn, loopback only, no X11 needed —
 rendering a scrollable feed of boxes, one per insider, grouped by company. Each
 shows buy/sell/total counts, shares and dollars, a buy↔sell ratio bar, and who
 traded (name, role, individual/institution/buyback badge).
 
 ```bash
-insight              # serve on http://127.0.0.1:8765 + open a browser
+insight              # serve on a free port of 127.0.0.1 + open a browser
 insight --window     # chromeless desktop window
-insight --port 9000
+insight --port 9000  # a fixed address; see "Who gets in" before relying on one
 insight --no-browser # headless box: open the URL yourself
 ```
 
@@ -721,6 +722,19 @@ insight --no-browser # headless box: open the URL yourself
 close it and the server stops. It runs in a dedicated profile so it never disturbs
 your main browser, and finds Chrome, Edge, Chromium or Brave automatically (falling
 back to Playwright's Chromium) on all three platforms.
+
+**One instance per user** (`instance.py`). The first copy holds an OS file lock
+(`instance.lock`) for its whole run and writes its address to `server.json`, both in
+the per-OS folder. A later launch finds the lock taken, checks `GET /api/ping`, opens
+that address and exits 0; `--port` is ignored then. A copy that is
+still starting or closing is waited for, up to 10 s. The lock is taken before anything
+touches the records. The OS drops it on a crash, so there is nothing to clean up by
+hand. `insight-scrape` is a separate process and does not take it. A launch that meets
+an older version still running opens it with `?updated=1`, and the page says to restart.
+
+All app windows share one Chrome, so the server outlives the process it started: it
+stops when the profile is no longer in use. A browser tab on a `--window` server still
+goes blank when the last app window closes; a background mode is planned.
 
 **Linux desktop entry:**
 
@@ -736,10 +750,57 @@ lives in the uv tools bin, `uv tool dir`).
 Watchlist companies with no data appear as empty cards, so coverage gaps stay
 visible.
 
+### Who gets in
+
+`auth.py` decides, `web/security.py` applies it to every request. A route needs a
+session unless `_OPEN` names it, so a new one is closed by default; a test walks them
+all. A change must also carry `Origin` (a browser always sends it) or `X-InSight: 1`.
+
+0. On Linux, a connection from another user of the computer is refused first
+   (`web/peer.py` reads its owner from the kernel).
+1. The launcher reads `control` from `server.json` (0600) and posts it to `/api/ticket`.
+2. It opens `/?ticket=…`, good once, for 30 seconds. `control` itself is never in a URL
+   or a command line. On a Mac, where everyone can read command lines, the browser is
+   started with a private file that goes to the address (`window.doorway`).
+3. The server swaps the ticket for a session in two halves: an `HttpOnly`,
+   `SameSite=Strict` cookie, and a key the page keeps in `localStorage` and sends as
+   `X-InSight-Key`. A browser sends a cookie to every port of 127.0.0.1, so another
+   program's server can collect it; it cannot read the key. Each start takes a new
+   port for the same reason: a service worker another program once left in the browser
+   for a fixed address would see both. Data needs both. With a
+   passphrase set, the sign-in page gives them out instead, unless "ask" is off.
+
+Wrong passphrases make the next try wait, up to a minute. A browser that was opened
+from the icon waits only for its own, so nobody else can hold the owner up.
+
+Sessions are kept in memory: they end after 12 idle hours or 7 days, with **Lock now**,
+when the passphrase changes, and when the server stops. A request a page makes on a
+timer must pass `{poll: true}` to `fetch`, or an open page never goes idle. `auth.json` holds a scrypt hash only.
+The server listens on 127.0.0.1 and has no option for anything else.
+
+To call the API from a script: run `insight --no-browser`, open the printed link with
+something that keeps cookies, take `data-key` from the reply, then send it as
+`X-InSight-Key` with every request and `X-InSight: 1` with each change.
+
 ### API
 
 | Route | Purpose |
 |---|---|
+| `GET /api/ping` | Which InSight this is: app, version, process id |
+| `GET,POST /api/login` | Whether there is a passphrase; sign in with it |
+| `POST /api/ticket` | A one-time way in, for the launcher (`X-InSight-Control`) |
+| `GET /api/session` | 200 while the session lasts; for a page to ask on a timer |
+| `POST /api/lock` | End every session |
+| `GET /api/security`, `POST …/passphrase`, `POST …/ask` | The Security page in Settings |
+| `GET /api/portfolio?accounts=&q=&sort=&dir=` | Cards, holdings, people, how fresh it is |
+| `GET /api/portfolio/slices?mode=&accounts=` | One donut: labels and fractions |
+| `POST /api/portfolio/refresh`, `GET …/refresh/status` | Fetch the balances (409 while running); progress, error, and the login waiting for a code |
+| `POST /api/portfolio/otp` | That code, or an empty one to cancel |
+| `GET,POST /api/portfolio/settings` | Display currency, each person's income range |
+| `GET,POST,DELETE /api/portfolio/people` | Broker logins; secrets are never sent back |
+| `POST /api/portfolio/private` | Hide amounts; showing them again takes the passphrase |
+| `POST /api/portfolio/import` | Bring in a MoneyTor folder; without `go` it only says what is there |
+| `POST /api/portfolio/report` | PDF or Markdown download |
 | `GET /api/data?months=N` | Companies view, filtered to the window |
 | `GET /api/insiders` | Insiders view (`/api/people` is the pre-rename alias) |
 | `GET /api/search?q=` | Issuer-name candidates |
@@ -768,7 +829,7 @@ A SEDI fetch is minutes of a browser window doing nothing this page can see, so
 the progress bar is the only evidence the app has not hung.
 
 - `scrape_many(..., on_progress=cb)` calls `cb(done, total, label)` before each
-  fetch and once at the end. `app._progress` publishes it into the job state, and
+  fetch and once at the end. `jobs.progress` publishes it into the job state, and
   `/api/refresh/status` grows `done`, `total` and `label`; the UI polls every 1.5 s.
 - **`total` counts only companies actually fetched, not cache hits.** A repeat
   run serves most companies from cache in milliseconds; counting those would park
@@ -810,8 +871,8 @@ button each, up to ntfy's limit of three. A *search* rather than a direct
 code Google uses (`TSE`, `CVE`, `CNSX`, …) and not the one in our records — a
 wrong guess is a dead page, while a search merely shows results.
 
-State lives in `notify.json` **in the app folder, never the repo** — it holds the
-SMTP password (masked in API responses). Sends are best-effort and wrapped, so a
+State lives in `notify.json` **in the app folder, never the repo**. The
+SMTP password is in the vault (`vault.py`) and masked in API responses. Sends are best-effort and wrapped, so a
 notification failure never breaks a scrape, and an alarm's `seen` baseline only
 advances once a channel actually delivered — a transient outage retries.
 
@@ -834,6 +895,42 @@ advances once a channel actually delivered — a transient outage retries.
   body (`#N`) and is appended to `notifications.log` (JSONL, append-only): index,
   timestamp, target, message lines, per-channel outcome. The next index derives
   from the log itself, and logging is best-effort.
+
+---
+
+## Portfolio (`portfolio/`)
+
+Balances from Questrade and Wealthsimple, for a family. The maths is in `moneytor/`; this
+part keeps the logins, runs the refresh and decides what the page may see. The tab and its
+two settings pages are in `webui/js/portfolio.js`.
+
+- **Where it lives.** The vault has the logins, the rotating tokens and the choices.
+  `portfolio/snapshot.enc` has the last balances, encrypted with the same key. Both are in
+  the per-OS folder and do not move with the records. `sectors.json` and `listings.json`
+  there are optional corrections, plain text, with tickers only.
+- **One refresh at a time**, in a slot of its own, and no login can change during it. New
+  data replaces the old in one step; any failure leaves the old on screen, and the error
+  says whose login it was.
+- **Wealthsimple's code.** The refresh stops and `refresh/status` has `needs_otp`, with an
+  id. Any signed-in window may answer; the first one wins. It gives up after 5 minutes.
+- **Private mode is kept by the server:** amounts, share counts and income ranges are not
+  in any reply. Neither is the price of a GIC or bond, which is what it is worth.
+  It is for working where others can see the screen, not against someone who studies the
+  replies: percentages stay, and public prices with them allow estimates.
+- **Charts.** A symbol opens the Chart tab through `openChart`. TradingView cannot tell the
+  page that it lacks a listing, so the holding's stockanalysis.com address is beside it.
+- **Colours.** `--pie-1` to `--pie-8` in every theme, in an order that keeps neighbours apart
+  for colour-blind readers. Account groups keep theirs everywhere. Past eight parts: grey.
+- **Closing waits for a sign-in** under way, up to about two minutes, and ignores further
+  signals: the old Questrade token is spent, and the new one must be saved.
+- **Coming from MoneyTor:** close it, then use Settings ▸ Portfolio, or run
+  `insight --import-moneytor FOLDER` with InSight closed too. It
+  shows counts, asks, copies what is not here yet with the tokens last, and reads it back.
+  The old folder is not changed. From then on refresh in InSight only: a Questrade token
+  works once.
+- **Going back to MoneyTor.** Its folder was never changed, so open it as before. Its
+  Questrade token is spent: make a new one in Questrade's App Hub and put it in its `.env`.
+  Wealthsimple may ask for a code. Do not refresh in InSight any more.
 
 ---
 
@@ -891,7 +988,7 @@ Adding one means **three edits that must agree**, all test-enforced:
 1. a `[data-theme="id"]` block declaring **every** variable — a missing one
    silently inherits the Dark value, which is how a light theme grows one
    unreadable dark patch;
-2. an entry in the `THEMES` array in `webui/index.html` (id, name, description);
+2. an entry in the `THEMES` array in `webui/js/settings.js` (id, name, description);
 3. the id in `THEMES` in `settings.py`, which validates what gets saved.
 
 `tests/webui/theme.test.mjs` enforces: stylesheet and picker agree; every theme
@@ -940,7 +1037,14 @@ Two subtleties in the live-update path, both of which bit during development:
 pyproject.toml        packaging + the `insight` / `insight-scrape` commands
 install-desktop.sh    Linux app-menu launcher installer
 insight/
-  app.py              local HTTP server + API + the --window launcher
+  app.py              the `insight` command: arguments, one instance, window or browser
+  web/                the HTTP API: one route file per topic, security.py, server.py
+  refresh.py          what Fetch all and Find companies do, in a background thread
+  jobs.py             the one browser-fetch slot and its progress
+  interview_jobs.py   the interview queue; filing bullets into notes
+  window.py           finding Chrome, the app window, its profile
+  files.py            the one way to write a file, and the cross-process lock
+  errors.py           what the page is told when something breaks; insight.log
   scrape.py           insight-scrape CLI (targets, output, prune commands)
   batch.py            one scraper over many companies: cache, block streaks, progress
   sedi.py             SEDI scraper (headful, persistent profile, bot-walled)
@@ -956,15 +1060,28 @@ insight/
   note_summary.py     a long note -> a shorter suggestion, each bullet checked
   interviews.py       YouTube transcript -> per-company bullets
   llm.py              routes one LLM call across the free-tier keys turned on
-  ai.py               which LLM keys are on; keys typed in Settings stay local
+  ai.py               which LLM keys are on; keys typed in Settings go in the vault
+  vault.py            passwords and keys, encrypted; the key is in the OS keychain
+  portfolio/          the family's portfolio: logins, refresh, what the page gets, import
+  auth.py             sessions, launcher tickets, the passphrase
   claude_code.py      the user's `claude` CLI as an interview engine
   settings.py         theme preferences; kept apart from notify.json
   profiles.py         Chromium cache caps + pruning (keeps cookies / CAPTCHA)
   autostart.py        per-user 'open at login' entry, per OS convention
+  instance.py         one running app per user: file lock + address for later launches
   issuers.py          name -> issuer-candidate resolver (+ watchlist add / remove)
   paths.py            per-user data / config / profile dirs (cross-platform)
   companies.default.json  seed watchlist, copied to the app folder on first run
-  webui/index.html    the single-page UI
+  webui/              the single-page UI: index.html, css/, js/ (one file per tab)
+moneytor/         the portfolio engine; imports nothing of `insight` (a test checks)
+  domain/ aggregation/ fx/ tax/   accounts, holdings, Decimal money, USD<->CAD, tax fit
+  connectors/     Questrade and Wealthsimple, behind one protocol; the app supplies
+                  where tokens are kept (`TokenStore`)
+  service.py      log in and fetch everyone's accounts; the demo portfolio
+  persistence/    last portfolio (encrypted by the functions the app passes in), choices
+  presentation/   rows, donut slices, sorting, search and tax text for the page
+  reporting/      the portfolio as Markdown or PDF
+  config/         reads an old MoneyTor `.env`, for importing it once
 ```
 
 The editable watchlist and all output live in the per-user app folder, not the repo.
@@ -977,8 +1094,8 @@ The editable watchlist and all output live in the per-user app folder, not the r
 uv sync --group dev            # pytest, ruff, mypy, …
 uv run pytest                  # everything, incl. the Node UI suite via a bridge
 node --test tests/webui/*.test.mjs   # the browser-UI suite alone
-uv run ruff check insight tests
-uv run mypy insight            # strict on the pure core; glue modules relaxed
+uv run ruff check insight moneytor tests
+uv run mypy insight moneytor   # strict on the pure core; glue modules relaxed
 ```
 
 Three layers, each covering what the one below it can't:
@@ -994,20 +1111,20 @@ Network/browser code is isolated behind pure helpers (`_extract_tickers`,
 rather than live HTTP. Don't unit-test the live fetch.
 
 `tests/test_app_http.py` covers the HTTP layer for real: it binds a
-`ThreadingHTTPServer` on an ephemeral port and talks to it over loopback —
+`web.server.Server` on an ephemeral port and talks to it over loopback —
 routing, status codes, and the JSON shapes the UI depends on. Every path the
 handler touches (`DATA_DIR`, `CONFIG`, the `paths.*_file()` helpers) is
 monkeypatched into `tmp_path`, so a test can never touch the developer's own app
-folder, and `_do_refresh` is stubbed because the real job launches a browser.
+folder, and `refresh.do_refresh` is stubbed because the real job launches a browser.
 
 ### 2. `tests/webui/` — UI logic (Node's built-in runner)
 
-All the app's interaction logic lives in `index.html`, so it gets its own suite —
+All the app's interaction logic lives in `webui/js/`, so it gets its own suite —
 on `node --test`, so there is still **no npm install, no `package.json`, no build
 step**.
 
-`harness.mjs` reads the real `index.html`, extracts its `<script>`, and evaluates
-it in a `node:vm` against a small DOM stub, so the tests exercise shipped code
+`harness.mjs` reads the scripts in the order the real `index.html` lists them and
+evaluates them in a `node:vm` against a small DOM stub, so the tests exercise shipped code
 rather than a copy. Two gotchas when writing them:
 
 - Top-level `function` declarations land on the vm context (`ctx`); `let`/`const`

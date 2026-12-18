@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>InSight</title>
+<link rel="icon" type="image/png" href="/icon.png" />
+<script src="/js/theme-boot.js"></script>
+<link rel="stylesheet" href="/css/themes.css" />
+<link rel="stylesheet" href="/css/app.css" />
+</head>
+<body class="signin">
+<main>
+  <img src="/icon.png" alt="" width="64" height="64" />
+  <h1>InSight</h1>
+  <form id="signin" class="hidden">
+    <label for="passphrase">Passphrase</label>
+    <input type="password" id="passphrase" autocomplete="current-password" required />
+    <button class="btn" type="submit">Open</button>
+    <p class="settings-hint">Forgotten? Run <code>insight --reset-passphrase</code> in a terminal.</p>
+  </form>
+  <p id="signin-msg" role="status"></p>
+</main>
+<script src="/js/signin.js"></script>
+</body>
+</html>

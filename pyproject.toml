@@ -9,10 +9,18 @@ description = "View and collect insider stock transactions for a watchlist (Cana
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Seyedramin Rasoulinezhad" }]
 dependencies = [
+    "cryptography>=43",
+    "fastapi>=0.115",
+    "fpdf2>=2.8.7",
+    "httpx>=0.28.1",
+    "keyring>=25",
     "playwright==1.60.0",
     "playwright-stealth==2.0.3",
+    "python-dotenv>=1.0",
+    "uvicorn>=0.30",
     "youtube-transcript-api>=1.0",
 ]
 
@@ -30,22 +38,24 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["insight"]
+packages = ["insight", "moneytor"]
 # Ship the UI and the default watchlist as package data so the installed app
 # works with the source repo deleted.
 artifacts = [
-    "insight/webui/*",
+    "insight/webui/**/*",
     "insight/companies.default.json",
 ]
 
 [tool.hatch.build.targets.sdist]
 include = [
     "insight",
+    "moneytor",
     "README.md",
     "DEVELOPER_README.md",
     "CLAUDE.md",
     "docs",
     "LICENSE",
+    "NOTICE",
     "assets",
     "install-desktop.sh",
     "insight.desktop",
@@ -57,16 +67,17 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/moneytor"]  # for its tokens.py
 addopts = "-ra"
 
 [tool.coverage.run]
-source = ["insight"]
+source = ["insight", "moneytor"]
 branch = true
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["insight", "tests"]
+src = ["insight", "tests", "tests/moneytor"]
 
 [tool.ruff.lint]
 # Sensible, strict-leaning default set. Expand as the codebase grows.
@@ -82,7 +93,7 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["insight"]
+known-first-party = ["insight", "moneytor"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -94,7 +105,7 @@ warn_unused_configs = true
 # analogue of MoneyTor's Qt UI layer — relax them rather than fight Any-typed
 # third-party surfaces.
 [[tool.mypy.overrides]]
-module = ["insight.sedi", "insight.app", "insight.notify"]
+module = ["insight.sedi", "insight.notify"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false

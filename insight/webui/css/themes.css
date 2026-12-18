@@ -1,0 +1,157 @@
+/*
+   Copyright (c) 2026 Seyedramin Rasoulinezhad
+   SPDX-License-Identifier: Apache-2.0
+   Licensed under the Apache License, Version 2.0. You may obtain a copy at
+   http://www.apache.org/licenses/LICENSE-2.0. Provided "AS IS", WITHOUT
+   WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+*/
+
+/* ---- themes -----------------------------------------------------------
+   Every colour in the app comes from one of these variables, so a theme is
+   purely a re-declaration of the same set — nothing else in the stylesheet
+   needs to know which one is active. A theme MUST define all of them: a
+   missing variable silently falls back to the :root (Dark) value, which is
+   how a light theme ends up with one unreadable dark patch. tests/webui
+   asserts every theme declares the full set.
+
+   --*-dim are the tinted backgrounds behind badges; --accent-ink is the text
+   that sits ON an accent-filled button, so it has to contrast with --accent
+   rather than with --bg.
+
+   --pie-1 to --pie-8 are the chart colours, in an order where neighbours stay
+   apart for colour-blind readers. Nothing beside them relies on colour alone. */
+:root, [data-theme="dark"] {
+  --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --line:#2a323d;
+  --text:#e6edf3; --muted:#8b949e;
+  --accent:#58a6ff; --accent-ink:#06121f; --accent-dim:#1b2733;
+  --buy:#3fb950; --sell:#f85149;
+  --inst:#d29922; --inst-dim:#33290e;
+  --buyback:#a371f7; --buyback-dim:#2a1e3d;
+  --hover:#243041; --shadow:rgba(0,0,0,.5); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#338ced; --pie-2:#e76624; --pie-3:#00a888; --pie-4:#d28e05;
+  --pie-5:#e24d8b; --pie-6:#0aac23; --pie-7:#9887ef; --pie-8:#eb6263;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* Daytime reading. GitHub's light palette — already tuned for contrast. */
+[data-theme="light"] {
+  --bg:#ffffff; --panel:#f6f8fa; --panel2:#eaeef2; --line:#d0d7de;
+  --text:#1f2328; --muted:#59636e;
+  --accent:#0969da; --accent-ink:#ffffff; --accent-dim:#ddf4ff;
+  --buy:#1a7f37; --sell:#cf222e;
+  --inst:#7d4e00; --inst-dim:#fff8c5;
+  --buyback:#8250df; --buyback-dim:#fbefff;
+  --hover:#eaeef2; --shadow:rgba(31,35,40,.15); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#257de0; --pie-2:#f47230; --pie-3:#00b894; --pie-4:#f2a600;
+  --pie-5:#ee7fac; --pie-6:#008a17; --pie-7:#6a4ce2; --pie-8:#ec4647;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* Trading-desk phosphor: amber on near-black, monospaced like a real
+   terminal. The only theme that changes the typeface. */
+[data-theme="terminal"] {
+  --bg:#05080a; --panel:#0a1014; --panel2:#0f181d; --line:#1b2a30;
+  --text:#cdf5d8; --muted:#6f9c7d;
+  --accent:#ffb000; --accent-ink:#05080a; --accent-dim:#2a1f00;
+  --buy:#00e676; --sell:#ff5252;
+  --inst:#ffb000; --inst-dim:#2a1f00;
+  --buyback:#b388ff; --buyback-dim:#1f1630;
+  --hover:#12202a; --shadow:rgba(0,0,0,.7); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#338ced; --pie-2:#e76624; --pie-3:#00a888; --pie-4:#d28e05;
+  --pie-5:#e24d8b; --pie-6:#0aac23; --pie-7:#9887ef; --pie-8:#eb6263;
+  --font:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+/* The financial press: salmon paper, teal ink. For long reading sessions. */
+[data-theme="newsprint"] {
+  --bg:#fff1e5; --panel:#fff8f2; --panel2:#f7e3d3; --line:#e0cdbb;
+  --text:#33302e; --muted:#6b625c;
+  --accent:#0d7680; --accent-ink:#ffffff; --accent-dim:#d9eced;
+  --buy:#1a7f4b; --sell:#cc2b2b;
+  --inst:#96690b; --inst-dim:#f5e6c8;
+  --buyback:#7a4fa3; --buyback-dim:#ece2f5;
+  --hover:#f7e3d3; --shadow:rgba(51,48,46,.18); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#257de0; --pie-2:#f47230; --pie-3:#00b894; --pie-4:#f2a600;
+  --pie-5:#ee7fac; --pie-6:#008a17; --pie-7:#6a4ce2; --pie-8:#ec4647;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* Softer than Dark — navy rather than black, for late sessions. */
+[data-theme="midnight"] {
+  --bg:#0b1220; --panel:#121c2e; --panel2:#1a2740; --line:#26364f;
+  --text:#e3e9f2; --muted:#8896ad;
+  --accent:#7aa2f7; --accent-ink:#0b1220; --accent-dim:#1c2942;
+  --buy:#9ece6a; --sell:#f7768e;
+  --inst:#e0af68; --inst-dim:#2e2716;
+  --buyback:#bb9af7; --buyback-dim:#2a2140;
+  --hover:#1e2b45; --shadow:rgba(0,0,0,.55); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#338ced; --pie-2:#e76624; --pie-3:#00a888; --pie-4:#d28e05;
+  --pie-5:#e24d8b; --pie-6:#0aac23; --pie-7:#9887ef; --pie-8:#eb6263;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* 🍁 White and flag red. Sell keeps a deeper crimson so it stays distinct
+   from the red used for links and the active tab. */
+[data-theme="canadian"] {
+  --bg:#ffffff; --panel:#fff6f6; --panel2:#ffeaea; --line:#f2cccc;
+  --text:#24110f; --muted:#7d5b5b;
+  --accent:#d80621; --accent-ink:#ffffff; --accent-dim:#ffe3e6;
+  --buy:#0b6e4f; --sell:#a4161a;
+  --inst:#8a5a00; --inst-dim:#fff3cd;
+  --buyback:#7b3fa0; --buyback-dim:#f2e6f7;
+  --hover:#ffeaea; --shadow:rgba(216,6,33,.15); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#257de0; --pie-2:#f47230; --pie-3:#00b894; --pie-4:#f2a600;
+  --pie-5:#ee7fac; --pie-6:#008a17; --pie-7:#6a4ce2; --pie-8:#ec4647;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* Espresso and caramel — a warm dark, for people who find blue-greys cold. */
+[data-theme="caramel"] {
+  --bg:#1b1310; --panel:#241a15; --panel2:#30231b; --line:#453325;
+  --text:#f2e5d7; --muted:#a89080;
+  --accent:#e0a465; --accent-ink:#1b1310; --accent-dim:#3b2a1a;
+  --buy:#8cbf6a; --sell:#ef6f5a;
+  --inst:#d9a441; --inst-dim:#3a2e14;
+  --buyback:#c39ad6; --buyback-dim:#33253a;
+  --hover:#33251c; --shadow:rgba(0,0,0,.6); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#338ced; --pie-2:#e76624; --pie-3:#00a888; --pie-4:#d28e05;
+  --pie-5:#e24d8b; --pie-6:#0aac23; --pie-7:#9887ef; --pie-8:#eb6263;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* Soft sage paper with a deep teal-green accent. The accent is deliberately
+   teal rather than grass, so it never reads as a "buy". */
+[data-theme="sage"] {
+  --bg:#f2f7f0; --panel:#eaf2e6; --panel2:#dde9d8; --line:#c5d6bd;
+  --text:#1f2a1c; --muted:#5b6b56;
+  --accent:#1f6f5c; --accent-ink:#ffffff; --accent-dim:#d6ecdc;
+  /* a mid green only reaches 3.2:1 on sage paper — this is the darkest that
+     still reads as "green" while clearing WCAG AA */
+  --buy:#1a7f37; --sell:#c62828;
+  --inst:#8a6100; --inst-dim:#f7ecc9;
+  --buyback:#6b4fa0; --buyback-dim:#ebe3f7;
+  --hover:#dde9d8; --shadow:rgba(31,42,28,.14); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#257de0; --pie-2:#f47230; --pie-3:#00b894; --pie-4:#f2a600;
+  --pie-5:#ee7fac; --pie-6:#008a17; --pie-7:#6a4ce2; --pie-8:#ec4647;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* Lemon zest, cut with teal so the accent doesn't disappear into the paper. */
+[data-theme="lemon"] {
+  --bg:#fffce6; --panel:#fff8cc; --panel2:#fdf2ab; --line:#e8d97a;
+  --text:#2b2a12; --muted:#6b6636;
+  --accent:#0f766e; --accent-ink:#ffffff; --accent-dim:#cfeae7;
+  --buy:#1a7f37; --sell:#c62828;
+  --inst:#8a5a00; --inst-dim:#f6e59a;
+  --buyback:#7b3fa0; --buyback-dim:#f0e4f7;
+  --hover:#fdf2ab; --shadow:rgba(43,42,18,.15); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#257de0; --pie-2:#f47230; --pie-3:#00b894; --pie-4:#f2a600;
+  --pie-5:#ee7fac; --pie-6:#008a17; --pie-7:#6a4ce2; --pie-8:#ec4647;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+/* Charcoal and champagne — understated, low-contrast chrome so the numbers
+   carry the page. */
+[data-theme="chic"] {
+  --bg:#131113; --panel:#1b181b; --panel2:#252125; --line:#353035;
+  --text:#ede9ec; --muted:#9c9299;
+  --accent:#c9a86a; --accent-ink:#131113; --accent-dim:#302818;
+  --buy:#8fbf8a; --sell:#e0736f;
+  --inst:#b98b3c; --inst-dim:#2e2716;
+  --buyback:#b79ad6; --buyback-dim:#2b2338;
+  --hover:#262127; --shadow:rgba(0,0,0,.6); --backdrop:rgba(0,0,0,.55);
+  --pie-1:#338ced; --pie-2:#e76624; --pie-3:#00a888; --pie-4:#d28e05;
+  --pie-5:#e24d8b; --pie-6:#0aac23; --pie-7:#9887ef; --pie-8:#eb6263;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}

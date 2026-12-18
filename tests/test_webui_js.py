@@ -6,11 +6,11 @@
 
 """Bridge the browser-UI tests into pytest.
 
-All of the app's interaction logic lives in `insight/webui/index.html`, so it
-needs real coverage — but the page is deliberately a single self-contained file
+All of the app's interaction logic lives in `insight/webui/js/`, so it
+needs real coverage — but the page is deliberately plain scripts
 with no build step and no frontend dependencies. The tests under `tests/webui/`
 therefore run on Node's built-in test runner (no npm install, nothing added to
-the lockfile) against the actual shipped file.
+the lockfile) against the actual shipped files.
 
 Running them from pytest keeps `uv run pytest` the single command that tells you
 whether the app is healthy. Node is not a hard requirement for working on the
@@ -42,7 +42,7 @@ def test_webui_javascript_suite():
     proc = subprocess.run(
         ["node", "--test", *files],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
     )
     if proc.returncode != 0:
