@@ -137,7 +137,9 @@ def wait_for_windows(proc: subprocess.Popen[bytes]) -> None:
     the process just started hands its window over and exits at once, so its
     exit alone does not mean the window is gone.
     """
-    proc.wait()
+    # In short waits: a signal that arrives just before one long wait goes unnoticed.
+    while proc.poll() is None:
+        time.sleep(0.5)
     while profiles.in_use(paths.chrome_profile_dir()):
         time.sleep(0.5)
 
