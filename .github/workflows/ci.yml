@@ -19,9 +19,15 @@ permissions:
 
 jobs:
   check:
-    # Pin the image. ubuntu-latest moves to Ubuntu 26, and that notice is
-    # already on every run.
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false  # one system failing must not hide what another says
+      matrix:
+        # Pin the images. A "latest" tag moves to a new system on its own.
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
@@ -46,7 +52,10 @@ jobs:
         id: pw-cache
         uses: actions/cache@v6
         with:
-          path: ~/.cache/ms-playwright
+          path: |
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
+            ~/AppData/Local/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
 
       - name: Install Chromium (for the end-to-end tests)
@@ -68,4 +77,10 @@ jobs:
 
       # Includes the browser-UI suite (tests/test_webui_js.py runs node).
       - name: Tests
+        if: runner.os != 'Linux'
         run: uv run pytest
+
+      # The floor only goes up. Raise it when coverage does.
+      - name: Tests, with the coverage floor
+        if: runner.os == 'Linux'
+        run: uv run pytest --cov --cov-fail-under=79
