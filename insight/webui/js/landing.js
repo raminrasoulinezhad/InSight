@@ -8,7 +8,7 @@
 // Other programs' pages on this computer get the cookie, but cannot read this.
 // And the theme, since each start has a new address, where nothing is remembered.
 const {key, theme} = document.currentScript.dataset;
-localStorage.setItem("insight.theme.cfg", theme);
+if (theme) localStorage.setItem("insight.theme.cfg", theme);
 if (key) localStorage.setItem("insight-key", key);
 const note = new URLSearchParams(location.search);
 note.delete("ticket");

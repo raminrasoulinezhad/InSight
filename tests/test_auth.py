@@ -134,6 +134,16 @@ def test_the_icon_opens_it_once_per_ticket(browser_: Browser, server_url: str):
     assert not late.inside()
 
 
+def test_a_made_up_ticket_learns_nothing(browser_: Browser, tmp_path: Path, monkeypatch):
+    saved = tmp_path / "settings.json"
+    saved.write_text('{"theme": "light", "sec_contact": "me@example.com"}', encoding="utf-8")
+    monkeypatch.setattr(paths, "settings_file", lambda: saved)
+    page = browser_.ask("GET", "/?ticket=guess")[1]
+    assert "light" not in page and "example.com" not in page
+    page = browser_.ask("GET", f"/?ticket={auth.new_ticket()}")[1]
+    assert "light" in page and "example.com" not in page
+
+
 def test_a_ticket_goes_stale(monkeypatch: pytest.MonkeyPatch):
     ticket = auth.new_ticket()
     later = time.monotonic() + auth.TICKET_SECONDS + 1

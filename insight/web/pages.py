@@ -42,7 +42,11 @@ def _landing(entry: auth.Entry | None) -> Response:
     address. Not a redirect: the launcher may come from a file, and a browser holds
     back a strict cookie all along a chain that another site started."""
     key = entry.session.key if entry and entry.session else ""
-    theme = html.escape(json.dumps(settings.load_settings(paths.settings_file())))
+    theme = ""
+    if entry:  # never the other settings: a window that must still sign in gets this too
+        saved = settings.load_settings(paths.settings_file())
+        look = {k: saved[k] for k in ("theme", "auto", "auto_dark", "auto_light")}
+        theme = html.escape(json.dumps(look))
     page = _WEBUI.joinpath("landing.html").read_text(encoding="utf-8")
     page = page.replace("{key}", key).replace("{theme}", theme)
     response = Response(page, media_type="text/html")

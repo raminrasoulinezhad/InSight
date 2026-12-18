@@ -689,6 +689,18 @@ def test_it_opens_signed_in_from_a_file_too(browser, served: str, tmp_path: Path
         ctx.close()
 
 
+def test_a_page_whose_server_is_gone_asks_nothing_more(page) -> None:
+    page.route("**/api/**", lambda route: route.abort())
+    page.evaluate("checkOpen()")
+    page.wait_for_selector("text=InSight has closed")
+    assert "ABC Corp" not in page.content()
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url))
+    page.evaluate("checkOpen()")
+    page.evaluate("getJson('/api/security').catch(() => {})")
+    assert asked == []
+
+
 def test_lock_now_empties_the_other_windows(page) -> None:
     other = page.context.new_page()
     other.goto(page.url)

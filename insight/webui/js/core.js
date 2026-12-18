@@ -71,7 +71,9 @@ const VIEWS = {};
 // follows. Not while something is being typed, which that would lose.
 const plainFetch = globalThis.fetch;
 const signInPage = () => location.replace("/?signin=1");
+let closed = false;
 globalThis.fetch = async (url, {poll, ...opts} = {}) => {
+  if (closed) throw new Error("InSight has closed.");
   const headers = {...opts.headers, "X-InSight-Key": localStorage.getItem("insight-key") || ""};
   if (poll) headers["X-InSight-Poll"] = "1";
   const r = await plainFetch(url, {...opts, headers});
@@ -87,7 +89,20 @@ globalThis.fetch = async (url, {poll, ...opts} = {}) => {
 // another browser.
 const lockNews = new BroadcastChannel("insight-lock");
 lockNews.onmessage = signInPage;
-setInterval(() => fetch("/api/session", {poll:true}).catch(() => {}), 30000);
+
+// When InSight has gone, this page asks nothing more: whatever program gets the
+// address next could answer with a sign-in page of its own.
+async function checkOpen(){
+  try { await fetch("/api/session", {poll:true}); }
+  catch {
+    if (closed) return;
+    closed = true;
+    const said = "InSight has closed. Open it again from its icon.";
+    if (document.querySelector("textarea")) toast(said + " Copy what you typed first.");
+    else document.body.textContent = said;
+  }
+}
+setInterval(checkOpen, 30000);
 
 async function getJson(url){ return (await fetch(url)).json(); }
 
