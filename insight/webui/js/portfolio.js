@@ -180,6 +180,8 @@ function renderPortfolio(){
         <summary>People and accounts</summary><div id="pf-people"></div></details>
       <div class="pf-main">
         <div class="pf-donuts"><section class="panel" id="pf-donut-0"></section><section class="panel" id="pf-donut-1"></section></div>
+        <div id="pf-divider" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Size of the charts"
+          aria-valuemin="${PF_SIZES[0]}" aria-valuemax="${PF_SIZES[1]}" title="Drag, or use the up and down keys"></div>
         <div class="pf-find">
           <input type="search" id="pf-q" value="${esc(PF.q)}" aria-label="Search holdings"
             placeholder="Search, or try  sector: energy class: etf" />
@@ -189,6 +191,7 @@ function renderPortfolio(){
         <div class="txn-table-wrap pf-wrap" id="pf-rows"></div>
       </div>
     </div></div>`;
+  pfResize(Number(localStorage.getItem("insight.pf.size")) || 150);
   pfPaint();
 }
 
@@ -380,6 +383,30 @@ function pfPoint(e){
 }
 pfFeed.addEventListener("mouseover", pfPoint);
 pfFeed.addEventListener("mouseout", pfPoint);
+
+// The line under the charts gives their room to the table, or takes it back.
+const PF_SIZES = [60, 420];
+function pfResize(size){
+  size = Math.round(Math.max(PF_SIZES[0], Math.min(PF_SIZES[1], size)));
+  document.getElementById("pf").style.setProperty("--pf-size", size + "px");
+  document.getElementById("pf-divider").setAttribute("aria-valuenow", size);
+  localStorage.setItem("insight.pf.size", size);
+}
+const pfSize = () => Number(document.getElementById("pf-divider").getAttribute("aria-valuenow"));
+let pfDrag = null;
+pfFeed.addEventListener("pointerdown", e => {
+  if (e.target.id !== "pf-divider") return;
+  e.target.setPointerCapture(e.pointerId);
+  pfDrag = {y: e.clientY, size: pfSize()};
+});
+pfFeed.addEventListener("pointermove", e => { if (pfDrag) pfResize(pfDrag.size + e.clientY - pfDrag.y); });
+for (const over of ["pointerup", "pointercancel"]) pfFeed.addEventListener(over, () => { pfDrag = null; });
+pfFeed.addEventListener("keydown", e => {
+  const step = {ArrowUp:-20, ArrowDown:20}[e.key];
+  if (e.target.id !== "pf-divider" || !step) return;
+  e.preventDefault();
+  pfResize(pfSize() + step);
+});
 
 // A second Ctrl+F, from inside the box, is the browser's own search.
 document.addEventListener("keydown", e => {

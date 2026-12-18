@@ -640,6 +640,31 @@ def test_portfolio_chart_and_report(page) -> None:
     page.wait_for_selector(".pf-table")
 
 
+def test_portfolio_divider_moves_room_between_charts_and_table(page) -> None:
+    _open_portfolio(page)
+    height = "document.querySelector('.pf-donuts').offsetHeight"
+    before = page.evaluate(height)
+    line = page.locator("#pf-divider").bounding_box()
+    x, y = line["x"] + line["width"] / 2, line["y"] + line["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x, y + 80)
+    page.mouse.up()
+    page.mouse.move(x, y + 200)  # let go: it stays
+    dragged = page.evaluate(height)
+    assert before + 60 <= dragged <= before + 100
+    page.focus("#pf-divider")
+    page.keyboard.press("ArrowUp")
+    assert page.evaluate(height) < dragged
+    for _ in range(30):
+        page.keyboard.press("ArrowUp")
+    assert page.get_attribute("#pf-divider", "aria-valuenow") == "60"
+    page.reload()
+    page.wait_for_selector(".company")
+    _open_portfolio(page)
+    assert page.get_attribute("#pf-divider", "aria-valuenow") == "60"
+
+
 def test_portfolio_on_a_phone(page) -> None:
     page.set_viewport_size({"width": 375, "height": 812})
     _open_portfolio(page)
