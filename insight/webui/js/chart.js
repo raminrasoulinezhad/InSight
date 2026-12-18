@@ -105,9 +105,15 @@ function syncChartFrame(){
     STATE.chartSymbol || "TVC:GOLD", themeMode(STATE.theme), STATE.chartSymbols || []);
 }
 
+// A holding can be one TradingView does not have. The page cannot see into its
+// frame, so the other address is always offered beside it.
+const chartElsewhere = () => STATE.chartElse && STATE.chartElse.symbol === STATE.chartSymbol
+  ? `No chart here? <a href="${extLink(STATE.chartElse.url)}" target="_blank" rel="noopener noreferrer">See it on stockanalysis.com</a>` : "";
+
 function selectChartSymbol(symbol){
   if (!symbol || symbol === STATE.chartSymbol) return;
   STATE.chartSymbol = symbol;
+  document.getElementById("chart-else").innerHTML = chartElsewhere();
   syncChartFrame();
   document.querySelectorAll(".chart-row").forEach(b =>
     b.classList.toggle("active", b.dataset.symbol === symbol));
@@ -135,6 +141,7 @@ function renderChart(){
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
           src="${esc(chartWidgetUrl(STATE.chartSymbol, themeMode(STATE.theme), STATE.chartSymbols))}"></iframe>
         <a class="chart-credit" href="https://www.tradingview.com/" target="_blank" rel="noopener">Chart by TradingView</a>
+        <span class="chart-credit" id="chart-else">${chartElsewhere()}</span>
       </div>
     </div>`;
   const box = document.getElementById("chart-q");
@@ -144,13 +151,15 @@ function renderChart(){
   });
 }
 
-function goToChart(exch, ticker){
+function goToChart(exch, ticker){ openChart(tvSymbol(exch, ticker)); }
+
+function openChart(symbol, elsewhere){
   pushNav("jump");
   STATE.view = "chart";
   // A leftover filter would hide the company you just asked to see.
   STATE.chartQ = "";
-  const symbol = tvSymbol(exch, ticker);
   if (symbol) STATE.chartSymbol = symbol;
+  STATE.chartElse = elsewhere ? {symbol, url: elsewhere} : null;
   syncControls();
   load();
 }

@@ -9,6 +9,9 @@ data services.
 
 ### Core features
 
+- **Portfolio tab** (the first) — the family's own holdings from Questrade and
+  Wealthsimple: totals, two donuts, a table of 13 columns, account ticks, reports. It
+  shows an invented example until a login is added in **Settings ▸ Portfolio**.
 - **Companies tab** — insider activity grouped per watchlist company.
 - **Insiders tab** — the same data re-sliced by *person*, spanning every scraped
   company (watchlist or not). Served by `/api/insiders`; `/api/people` is kept as
@@ -162,7 +165,8 @@ reload, Python edits need an app restart.
   never saved and never shown beside a real login. Questrade's token works once: a new
   one must be saved before anything else can go wrong, so closing waits for it and ignores
   further signals. No test
-  may reach a broker. There is no tab for it yet, only `/api/portfolio`.
+  may reach a broker. The server sorts, searches and formats; `js/portfolio.js` only draws,
+  so an amount never passes through a JavaScript float on its way to the screen.
 - **License:** Apache-2.0. Every `.py`/`.sh` gets the SPDX header from
   `.license-header.txt` (inserted by pre-commit) — don't hand-edit. The `.mjs` UI
   tests carry the same header with `//` comments, applied by hand since the hook

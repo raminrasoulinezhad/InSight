@@ -765,3 +765,29 @@ def test_the_command_refuses_while_insight_is_open(old: Path, monkeypatch, capsy
     assert app.main(["--import-moneytor", str(old)]) == 1
     assert "Close InSight first" in capsys.readouterr().err
     assert logins.people() == ()
+
+
+# ---- what the tab needs ----------------------------------------------------------
+
+
+def test_a_row_says_its_gain_with_a_sign(page: Browser, brokers) -> None:
+    alex()
+    for worth, said in (("3300", "+10.0%"), ("2700", "-10.0%")):
+        brokers(worth=worth)
+        refresh(page)
+        gains = {row["symbol"]: row["gain"] for row in get(page)["rows"]}
+        assert gains["ABC"] == said
+        assert gains["CASH:CAD"] is None
+
+
+def test_the_page_can_bring_in_moneytor(page: Browser, old: Path, tmp_path: Path) -> None:
+    for folder in ("moneytor", str(tmp_path / "none"), "~nobody-here/x"):
+        assert post(page, "/import", folder=folder)[0] == 400, folder
+    status, said = post(page, "/import", folder=str(old))
+    assert status == 200 and said["found"][0] == "2 people"
+    assert not logins.people(), "looking copies nothing"
+    status, said = post(page, "/import", folder=str(old), go=True)
+    assert status == 200 and said["msg"] == "Done. People added: 2."
+    assert [p["name"] for p in said["people"]] == ["Casey", "Sam"]
+    for secret in ("rotated-1", "spaces count"):
+        assert secret not in json.dumps(said)

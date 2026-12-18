@@ -546,13 +546,9 @@ async function lockNow(){
 
 function renderSettings(){
   const pane = document.getElementById("settings-pane");
-  pane.innerHTML = STATE.settingsPage === "notify" ? notifyPage()
-    : STATE.settingsPage === "startup" ? startupPage()
-    : STATE.settingsPage === "storage" ? storagePage()
-    : STATE.settingsPage === "ai" ? aiPage()
-    : STATE.settingsPage === "sources" ? sourcesPage()
-    : STATE.settingsPage === "security" ? securityPage()
-    : themePage();
+  const pages = {portfolio:pfLoginsPage, taxes:pfTaxesPage, notify:notifyPage, startup:startupPage,
+    security:securityPage, storage:storagePage, sources:sourcesPage, ai:aiPage};
+  pane.innerHTML = (pages[STATE.settingsPage] || themePage)();
   document.querySelectorAll("#settings-nav button").forEach(b =>
     b.classList.toggle("active", b.dataset.page === STATE.settingsPage));
   if (STATE.settingsPage === "notify"){

@@ -195,6 +195,7 @@ document.getElementById("settings-nav").addEventListener("click", e => {
   if (b.dataset.page === "storage"){
     loadStorage().then(() => { if (STATE.settingsPage === "storage") renderSettings(); });
   }
+  if (["portfolio", "taxes"].includes(b.dataset.page)) loadPfSettings();
   if (b.dataset.page === "ai"){
     loadAi().then(() => { if (STATE.settingsPage === "ai") renderSettings(); });
   }
@@ -256,6 +257,11 @@ document.getElementById("insider-find").addEventListener("click", e => {
 });
 
 document.addEventListener("keydown", e => {
+  if (pfOtpOpen()){
+    if (e.key === "Escape"){ pfAnswer(""); return; }
+    trapFocus(e, "pf-otp");
+    return;   // the dialog owns the keyboard while it is up
+  }
   if (tidyOpen()){
     if (e.key === "Escape"){ closeTidy(); return; }
     trapFocus(e, "tidy");
@@ -320,4 +326,5 @@ showUpdated(location.search);
 Promise.all([loadAlarms(), loadNotes(), loadNicknames(), loadTheme(), loadAutostart(), loadStorage(), loadSecurity()]).then(() => {
   load();
   resumeRefresh();
+  pfPoll();
 });

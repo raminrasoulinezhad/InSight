@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from moneytor.domain import AssetClass
 from moneytor.formatting import format_asset_class, format_quantity, format_sector
-from moneytor.presentation import search, sorting, tax_view
+from moneytor.presentation import search, slices, sorting, tax_view
 from moneytor.presentation.viewmodels import DashboardViewModel, HoldingRow, KpiModel
 
 if TYPE_CHECKING:
@@ -34,6 +34,12 @@ def share(fraction: Decimal) -> str:
     """A part of the whole, rounded: amounts are whole cents, so an exact one gives
     them back."""
     return str(fraction.quantize(Decimal("0.0001")))
+
+
+def _gain(row: HoldingRow) -> str | None:
+    """With a sign, so that it does not depend on its colour. Cash has none to show."""
+    change = None if row.asset_class == AssetClass.CASH.value else slices.gain(row)
+    return None if change is None else f"{change * 100:+.1f}%"
 
 
 def _row(rank: int, row: HoldingRow, private: bool) -> dict[str, Any]:
@@ -53,6 +59,7 @@ def _row(rank: int, row: HoldingRow, private: bool) -> dict[str, Any]:
         "avg_cost": None
         if hide_price
         else {"text": row.avg_cost_text, "partial": row.avg_cost_partial},
+        "gain": _gain(row),
         "accounts": [
             {"bucket": bucket.value, "fraction": share(part)} for bucket, part in row.account_mix
         ],

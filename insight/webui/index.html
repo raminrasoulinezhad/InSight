@@ -27,6 +27,7 @@
   <div id="phases" class="phases hidden" aria-live="polite"></div>
   <div id="updated" class="meta" role="status"></div>
   <div class="tabs" id="tabs">
+    <button data-view="portfolio">Portfolio</button>
     <button data-view="companies" class="active">Companies</button>
     <button data-view="insiders">Insiders</button>
     <button data-view="graph">Graph</button>
@@ -106,6 +107,8 @@
   </div>
 </div>
 
+<div id="pf-tip" class="pf-tip" popover tabindex="-1" role="dialog" aria-label="Tax fit"></div>
+
 <div class="modal hidden" id="settings">
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal-head">
@@ -115,6 +118,8 @@
     <div class="modal-body">
       <nav class="settings-nav" id="settings-nav">
         <button data-page="theme" class="active">Appearance</button>
+        <button data-page="portfolio">Portfolio</button>
+        <button data-page="taxes">Taxes</button>
         <button data-page="notify">Notifications</button>
         <button data-page="startup">Startup</button>
         <button data-page="security">Security</button>
@@ -125,6 +130,22 @@
       <div class="settings-pane" id="settings-pane"></div>
     </div>
   </div>
+</div>
+
+<div class="modal hidden" id="pf-otp">
+  <form class="modal-card pf-otp" role="dialog" aria-modal="true" aria-labelledby="pf-otp-title">
+    <div class="modal-head"><h2 id="pf-otp-title">Sign-in code</h2></div>
+    <div class="settings-pane">
+      <p id="pf-otp-who"></p>
+      <input type="text" id="pf-otp-code" inputmode="numeric" autocomplete="one-time-code"
+        aria-label="Code" maxlength="12" />
+      <div class="iv-actions">
+        <button class="btn" type="submit">Continue</button>
+        <button class="btn ghost" type="button" id="pf-otp-cancel">Skip this login</button>
+      </div>
+      <p class="settings-hint" id="pf-otp-msg" role="status"></p>
+    </div>
+  </form>
 </div>
 
 <!-- Plain scripts in this order: they share one global scope, and main.js starts the app. -->
@@ -138,6 +159,7 @@
 <script src="/js/alarms.js"></script>
 <script src="/js/interviews.js"></script>
 <script src="/js/notifications.js"></script>
+<script src="/js/portfolio.js"></script>
 <script src="/js/settings.js"></script>
 <script src="/js/jobs.js"></script>
 <script src="/js/main.js"></script>
