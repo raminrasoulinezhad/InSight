@@ -92,7 +92,7 @@ def find_chrome() -> str | None:
     return None
 
 
-def open_app_window(chrome: str, url: str):
+def open_app_window(chrome: str, url: str) -> subprocess.Popen[bytes]:
     """Open `url` as a chromeless desktop window and return the process."""
     profile = paths.chrome_profile_dir()
     cmd = [
@@ -113,7 +113,7 @@ def open_app_window(chrome: str, url: str):
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def wait_for_windows(proc: subprocess.Popen) -> None:
+def wait_for_windows(proc: subprocess.Popen[bytes]) -> None:
     """Until every app window is closed.
 
     Windows share one Chrome. When one is already open (it outlived a crash),

@@ -28,7 +28,7 @@ from typing import ClassVar
 
 import pytest
 
-from insight import __version__, app, jobs, paths
+from insight import __version__, app, interview_jobs, jobs, paths
 
 
 def rec(ticker="ABC", name="Jane Doe", d="2026-06-01", shares=100):
@@ -682,18 +682,16 @@ class TestInterviews:
         """The worker blocks until released, so a test can see the queue."""
         import threading
 
-        from insight import app
-
         gate, seen = threading.Event(), []
 
         def fake(job):
             seen.append(job["video_id"])
             gate.wait(5)
-            with app._iv_lock:
-                app._iv_jobs[:] = [j for j in app._iv_jobs if j is not job]
+            with interview_jobs.lock:
+                interview_jobs.jobs[:] = [j for j in interview_jobs.jobs if j is not job]
 
-        monkeypatch.setattr(app, "_do_interview", fake)
-        monkeypatch.setattr(app, "_iv_jobs", [])
+        monkeypatch.setattr(interview_jobs, "read_one", fake)
+        monkeypatch.setattr(interview_jobs, "jobs", [])
         yield gate, seen
         gate.set()
 
@@ -741,10 +739,9 @@ class TestInterviews:
         assert len(client.get("/api/interviews")[1]["queue"]) == 1
 
     def test_a_failed_link_stays_until_dismissed(self, client, monkeypatch):
-        from insight import app
 
         monkeypatch.setattr(
-            app, "_iv_jobs", [{"video_id": "ccccccccccc", "state": "failed", "message": "x"}]
+            interview_jobs, "jobs", [{"video_id": "ccccccccccc", "state": "failed", "message": "x"}]
         )
         assert client.get("/api/interviews")[1]["queue"][0]["state"] == "failed"
         assert client.delete("/api/interviews?video=ccccccccccc")[0] == 200

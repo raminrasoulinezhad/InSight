@@ -47,10 +47,8 @@ PHASE_BY_PREFIX = {
 
 def phase_row(name: str) -> dict[str, Any] | None:
     """Caller holds `lock`."""
-    for row in job.get("phases") or []:
-        if row.get("name") == name:
-            return row
-    return None
+    rows: list[dict[str, Any]] = job.get("phases") or []
+    return next((row for row in rows if row.get("name") == name), None)
 
 
 def begin_fetch_phases() -> None:

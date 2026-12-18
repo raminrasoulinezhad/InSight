@@ -48,6 +48,7 @@ from . import (
     ai,
     autostart,
     instance,
+    interview_jobs,
     interviews,
     jobs,
     notes,
@@ -746,264 +747,6 @@ def _fetch_all_summary(
     return got_any, warn, f"{head}. {'; '.join(clauses)}."
 
 
-# Interviews have their own queue, apart from the refresh slot: they need no
-# browser, so a link pasted during a Fetch all (or during another interview)
-# waits its turn instead of being refused. One worker reads them in order, which
-# keeps the free LLM keys' per-minute limits out of reach.
-_iv_lock = threading.Lock()
-_iv_jobs: list[dict] = []  # {video_id, url, state: queued|running|failed, message}
-_iv_worker: threading.Thread | None = None
-
-
-def _queue_interview(url: str, engine: str = "", model: str = "") -> dict:
-    """Add a link to the queue, starting the worker if it is idle.
-
-    A video already waiting or being read is not queued twice; a failed one is
-    tried again.
-    """
-    global _iv_worker
-    vid = interviews.video_id(url)
-    # Rebuilt from the id: the pasted text only has to contain one, so as given
-    # it could be a javascript: link that the card would then render.
-    url = f"https://www.youtube.com/watch?v={vid}"
-    with _iv_lock:
-        for job in _iv_jobs:
-            if job["video_id"] == vid and job["state"] != "failed":
-                return dict(job)
-        _iv_jobs[:] = [j for j in _iv_jobs if j["video_id"] != vid]
-        prefs = settings.load_settings(paths.settings_file())
-        job = {
-            "video_id": vid,
-            "url": url,
-            "state": "queued",
-            "message": "Waiting…",
-            "title": "",
-            # Chosen when queued, so changing the selector later does not
-            # change what a waiting link is read with.
-            "engine": engine if engine in settings.ENGINES else prefs["interview_engine"],
-            "model": model if model in settings.CLAUDE_MODELS else prefs["claude_model"],
-        }
-        _iv_jobs.append(job)
-        if _iv_worker is None or not _iv_worker.is_alive():
-            _iv_worker = threading.Thread(target=_interview_worker, daemon=True)
-            _iv_worker.start()
-        return dict(job)
-
-
-def _summarize_note(key: str, company: str, draft: str | None = None) -> tuple[bool, dict]:
-    """A shorter version of one company's note, from the engine the Interviews tab uses.
-
-    `draft` is a note not saved yet (the note plus an interview's new bullets,
-    under review); without it, the saved note is summarized.
-
-    Runs in the request's thread: one call, and the UI waits for it with the
-    dialog open. Every failure is a message, never a 500.
-    """
-    from . import note_summary
-    from .llm import default_router
-
-    note = draft if draft is not None else notes.load_notes(paths.notes_file()).get(key, "")
-    if len(note_summary.bullets_of(note)) < note_summary.MIN_BULLETS:
-        return False, {"msg": f"This note has fewer than {note_summary.MIN_BULLETS} bullets."}
-    prefs = settings.load_settings(paths.settings_file())
-    engine = prefs["interview_engine"]
-    router: Any
-    try:
-        if engine == "free":
-            router = default_router()
-            if not router.routes:
-                return False, {"msg": "No AI key is turned on. Open Settings, then AI, add one."}
-        else:  # both Claude Code engines: summarising needs no lookups
-            from .claude_code import ClaudeCodeRouter, executable
-
-            if not executable():
-                return False, {"msg": "Claude Code is not installed here (no `claude` command)."}
-            router = ClaudeCodeRouter(prefs["claude_model"])
-        return True, {"previous": note, "bullets": note_summary.suggest(router, company, note)}
-    except Exception as e:
-        return False, {"msg": f"Could not summarize: {e}"}
-
-
-def _interview_engines() -> dict[str, dict[str, object]]:
-    """Which engines can run on this computer, and what to do about one that
-    cannot. Checked on every request, so installing Claude Code or adding a key
-    shows without a restart."""
-    from .claude_code import executable
-    from .llm import default_router
-
-    try:
-        free = bool(default_router().routes)
-    except Exception:
-        free = False
-    claude = bool(executable())
-    no_claude = (
-        "Claude Code is not installed on this computer. Install it "
-        "(https://claude.com/claude-code), sign in once by running `claude`, then reload."
-    )
-    return {
-        "free": {"ok": free, "why": "" if free else "Add a free key under Settings, AI."},
-        "claude": {"ok": claude, "why": "" if claude else no_claude},
-        "claude_agent": {"ok": claude, "why": "" if claude else no_claude},
-    }
-
-
-def _interview_queue() -> list[dict]:
-    with _iv_lock:
-        return [dict(j) for j in _iv_jobs]
-
-
-def _dismiss_interview(vid: str) -> bool:
-    """Drop a failed job from the list. True when one was there."""
-    with _iv_lock:
-        kept = [j for j in _iv_jobs if not (j["video_id"] == vid and j["state"] == "failed")]
-        removed = len(kept) != len(_iv_jobs)
-        _iv_jobs[:] = kept
-    return removed
-
-
-def _interview_worker() -> None:
-    global _iv_worker
-    while True:
-        with _iv_lock:
-            job = next((j for j in _iv_jobs if j["state"] == "queued"), None)
-            if job is None:
-                _iv_worker = None  # under the lock: a new link sees an idle worker
-                return
-            job.update(state="running", message="Fetching the transcript…")
-        _do_interview(job)
-
-
-def _do_interview(job: dict) -> None:
-    """Fetch one interview's transcript and extract it.
-
-    Every failure is kept on the job rather than raised: this is a
-    user-initiated fetch of a third-party page, and the ways it can fail (no
-    captions, no AI key, every route rate-limited) are all ordinary.
-    """
-    from .llm import NoRouteAvailable, default_router
-
-    def say(**kw: object) -> None:
-        with _iv_lock:
-            job.update(kw)
-
-    try:
-        vid = job["video_id"]
-        title = interviews.fetch_title(vid)
-        say(title=title)
-        published = interviews.fetch_published(vid)
-        transcript = interviews.fetch_transcript(vid)
-        if not transcript.strip():
-            raise ValueError("this video has no captions to read")
-
-        engine = job.get("engine") or "free"
-        router = None
-        if engine == "free":
-            router = default_router()
-            if not router.routes:
-                raise ValueError("no AI key is turned on. Open Settings, then AI, and add one.")
-        else:
-            from .claude_code import executable
-
-            if not executable():
-                raise ValueError("Claude Code is not installed here (no `claude` command).")
-
-        say(
-            message={
-                "free": "Reading the transcript and checking names…",
-                "claude": "Claude Code is reading the transcript and checking names…",
-                "claude_agent": "Claude Code agent is reading and looking names up…",
-            }.get(engine, "Reading…")
-        )
-        from .aggregate import load_all_records
-
-        watchlist = interviews.load_watchlist(paths.config_file())
-        extraction = interviews.run_engine(
-            engine,
-            transcript,
-            router=router,
-            model=job.get("model") or "sonnet",
-            known=interviews.known_companies(load_all_records(paths.data_dir()), watchlist),
-            watchlist=watchlist,
-            url=job["url"],
-            vid=vid,
-            title=title,
-            published=published,
-        )
-        interviews.save_extraction(interviews.as_dict(extraction))
-        with _iv_lock:  # done: the saved card takes its place
-            _iv_jobs[:] = [j for j in _iv_jobs if j is not job]
-    except NoRouteAvailable as e:
-        say(state="failed", message=f"every LLM route declined: {str(e).splitlines()[0]}")
-    except Exception as e:
-        say(state="failed", message=f"{type(e).__name__}: {e}")
-
-
-def _mention(video_id: str, company: str) -> dict | None:
-    """One company's entry in a saved interview, or None."""
-    for row in interviews.load_saved():
-        if row.get("video_id") == video_id:
-            for c in row.get("companies") or []:
-                if c.get("name") == company:
-                    return c
-    return None
-
-
-def _note_target(c: dict) -> tuple[str, str]:
-    """Where a mention's bullets are filed: the watchlist entry it matched, if any."""
-    exchange, ticker = c.get("exchange", ""), c.get("ticker", "")
-    if c.get("matched_name"):
-        # The watchlist entry is the authority on where the note goes.
-        for w in interviews.load_watchlist(paths.config_file()):
-            if w.get("name") == c["matched_name"]:
-                return w.get("exchange", ""), w.get("ticker", "")
-    return exchange, ticker
-
-
-def _preview_bullets(video_id: str, company: str) -> tuple[bool, dict]:
-    """What adding would start from: the company's note today and the new bullets,
-    for the UI to review (drop repeats, summarize) before anything is written."""
-    c = _mention(video_id, company)
-    if c is None:
-        return False, {"msg": "interview or company not found"}
-    exchange, ticker = _note_target(c)
-    if not (exchange and ticker):
-        return False, {"msg": "no exchange/ticker to file this under"}
-    existing = notes.load_notes(paths.notes_file()).get(notes.note_key(exchange, ticker), "")
-    bullets = [str(b) for b in (c.get("bullets") or [])]
-    return True, {"exchange": exchange, "ticker": ticker, "existing": existing, "bullets": bullets}
-
-
-def _apply_bullets(
-    video_id: str, company: str, text: str | None = None, previous: str | None = None
-) -> tuple[bool, str]:
-    """File one company's interview bullets in its notes.
-
-    Without `text`, appended, never replacing: the notes are the user's own
-    writing, and an interview is one more voice in them rather than the last
-    word. With `text`, the note as the user reviewed and confirmed it (repeats
-    dropped, maybe summarized) replaces it, guarded by `previous` like any
-    replacing save.
-    """
-    c = _mention(video_id, company)
-    if c is None:
-        return False, "interview or company not found"
-    bullets = [str(b) for b in (c.get("bullets") or [])]
-    if not bullets:
-        return False, "nothing to add"
-    exchange, ticker = _note_target(c)
-    if not (exchange and ticker):
-        return False, "no exchange/ticker to file this under"
-    if text is None:
-        existing = notes.load_notes(paths.notes_file()).get(notes.note_key(exchange, ticker), "")
-        fresh = [b for b in bullets if b not in existing]
-        text = (existing.rstrip() + "\n" if existing.strip() else "") + "\n".join(fresh)
-        previous = None
-    saved, msg = notes.save_note(paths.notes_file(), exchange, ticker, text, previous)
-    if saved:
-        interviews.mark_applied(video_id, company)
-    return saved, msg
-
-
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -1131,8 +874,8 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "videos": interviews.load_saved(),
-                    "queue": _interview_queue(),
-                    "engines": _interview_engines(),
+                    "queue": interview_jobs.listing(),
+                    "engines": interview_jobs.engines(),
                 },
             )
         elif path == "/api/notes":
@@ -1237,12 +980,12 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_json(400, {"started": False, "msg": f"bad request: {e}"})
                 return
-            job = _queue_interview(url, engine, model)
-            self._send_json(202, {"started": True, "job": job, "queue": _interview_queue()})
+            job = interview_jobs.queue(url, engine, model)
+            self._send_json(202, {"started": True, "job": job, "queue": interview_jobs.listing()})
         elif parsed.path == "/api/interviews/apply":
             try:
                 body = self._read_json()
-                ok, msg = _apply_bullets(
+                ok, msg = interview_jobs.apply_bullets(
                     str(body.get("video_id", "")),
                     str(body.get("company", "")),
                     body.get("text"),
@@ -1254,7 +997,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/interviews/preview":
             try:
                 body = self._read_json()
-                ok, out = _preview_bullets(
+                ok, out = interview_jobs.preview_bullets(
                     str(body.get("video_id", "")), str(body.get("company", ""))
                 )
                 self._send_json(200 if ok else 400, {"ok": ok, **out})
@@ -1275,7 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
                 if added:
-                    _, msg2 = _apply_bullets(
+                    _, msg2 = interview_jobs.apply_bullets(
                         str(body.get("video_id", "")),
                         str(body.get("company", "")),
                         body.get("text"),
@@ -1306,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "msg": f"bad request: {e}"})
                 return
             draft = body.get("text")
-            ok, out = _summarize_note(
+            ok, out = interview_jobs.summarize_note(
                 key, str(body.get("name") or key), draft if isinstance(draft, str) else None
             )
             self._send_json(200, {"ok": True, **out} if ok else {"ok": False, "msg": out["msg"]})
@@ -1445,7 +1188,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/interviews":
             vid = urllib.parse.parse_qs(parsed.query).get("video", [""])[0]
-            removed = _dismiss_interview(vid) | interviews.forget(vid)
+            removed = interview_jobs.dismiss(vid) | interviews.forget(vid)
             self._send_json(200 if removed else 404, {"removed": removed})
         elif parsed.path == "/api/watchlist":
             qs = urllib.parse.parse_qs(parsed.query)
