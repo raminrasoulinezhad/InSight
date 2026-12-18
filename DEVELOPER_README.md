@@ -961,6 +961,7 @@ insight/
   jobs.py             the one browser-fetch slot and its progress
   interview_jobs.py   the interview queue; filing bullets into notes
   window.py           finding Chrome, the app window, its profile
+  files.py            the one way to write a file, and the cross-process lock
   errors.py           what the page is told when something breaks; insight.log
   scrape.py           insight-scrape CLI (targets, output, prune commands)
   batch.py            one scraper over many companies: cache, block streaks, progress

@@ -47,6 +47,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .models import InsiderTransaction
 
 # ---- configuration ---------------------------------------------------------------
@@ -401,8 +402,7 @@ class EdgarClient:
             except ValueError:
                 pass
         data = self.get_json(url)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data))
+        files.write_json(path, data)
         return data
 
     def listings(self) -> dict[str, tuple[int, str, str]]:

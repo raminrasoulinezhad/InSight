@@ -20,7 +20,7 @@ import threading
 import time
 import traceback
 
-from . import paths
+from . import files, paths
 
 _lock = threading.Lock()
 _MAX_BYTES = 1_000_000
@@ -35,9 +35,7 @@ def _append(text: str) -> None:
     with _lock:
         if log.exists() and log.stat().st_size > _MAX_BYTES:
             os.replace(log, log.with_name("insight.log.1"))
-        fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as out:
-            out.write(text)
+        files.append(log, text)
 
 
 def report(exc: BaseException) -> str:

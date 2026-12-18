@@ -36,6 +36,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from . import files
+
 _APP = "InSight"
 
 # Copied when records are pointed at another folder. Browser profiles are not
@@ -92,6 +94,7 @@ def local_dir() -> Path:
         base = os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
         root = Path(base) / _APP
     root.mkdir(parents=True, exist_ok=True)
+    files.make_private(root)  # nobody else on this computer, whatever is inside
     return root
 
 
@@ -183,7 +186,7 @@ def config_file() -> Path:
     if cfg.exists() or read_storage_root() is not None or not app_dir().is_dir():
         return cfg
     default = resources.files("insight").joinpath("companies.default.json")
-    cfg.write_text(default.read_text(encoding="utf-8"), encoding="utf-8")
+    files.write_text(cfg, default.read_text(encoding="utf-8"))
     return cfg
 
 

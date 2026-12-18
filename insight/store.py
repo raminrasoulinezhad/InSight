@@ -36,15 +36,15 @@ replaces.
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
 from glob import glob
 from pathlib import Path
 from typing import Any
+
+from . import files
 
 Rec = dict[str, Any]
 KeyFn = Callable[[Rec], tuple[Any, ...]]
@@ -120,20 +120,12 @@ def _write_store(path: Path, records: list[Rec], manifest: dict[str, FileSig]) -
     the per-write temp name keeps two concurrent writers from clobbering each
     other's half-written file.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": STORE_VERSION,
         "folded": {name: list(sig) for name, sig in sorted(manifest.items())},
         "records": records,
     }
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, payload)
 
 
 def _fold(records: Iterable[Rec], incoming: Iterable[Rec], key_fn: KeyFn) -> list[Rec]:

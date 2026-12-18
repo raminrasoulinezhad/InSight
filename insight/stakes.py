@@ -15,10 +15,7 @@ who has a bell, is the alarm.
 from __future__ import annotations
 
 import contextlib
-import json
-import os
 import re
-import tempfile
 import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -27,6 +24,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from . import files
 from .paths import read_json
 from .sedi import is_organisation, same_listing_name
 
@@ -282,15 +280,7 @@ def _directory(value: object) -> dict[str, Any]:
 
 
 def _write(path: Path, doc: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(doc, fh, indent=2, ensure_ascii=False)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, doc, indent=2, ensure_ascii=False)
 
 
 def save(path: Path, doc: dict[str, Any]) -> None:

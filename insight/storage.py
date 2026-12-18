@@ -31,14 +31,14 @@ import json
 import os
 import shutil
 import stat
-import tempfile
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import IO, Any, TypedDict
 
-from . import paths
+from . import files, paths
+from .files import make_private as _make_private
 
 MARKER = ".insight-transfer.json"
 PARTIAL = ".insight-partial"
@@ -95,7 +95,6 @@ def resume() -> dict[str, Any] | None:
     with _PROCESS_LOCK:
         job = _read_job()
         if job is None:
-            _clear_stale_lock()
             return None
         return _run(job)
 
@@ -258,12 +257,13 @@ def _fmt(n: int) -> str:
 
 
 def _run(job: Job) -> dict[str, Any]:
-    fd = _acquire_lock()
+    lock = _acquire_lock()
     try:
         if job["phase"] in _PHASES_BEFORE_SWITCH:
             _set_phase(job, "backup")
             backup = Path(job["backup"])
             backup.mkdir(parents=True, exist_ok=True)
+            _make_private(backup.parent)
             _sync_tree(Path(job["source"]), backup)
             _assert_match(Path(job["source"]), backup)
             _write_manifest(backup)
@@ -308,7 +308,7 @@ def _run(job: Job) -> dict[str, Any]:
             f"The copy stopped ({exc}). Nothing was switched. Records are still in {job['source']}."
         ) from exc
     finally:
-        _release_lock(fd)
+        lock.close()
 
 
 def _abandon(job: Job) -> None:
@@ -340,7 +340,7 @@ def _prepare_dest(job: Job) -> None:
         job["created"] = True
         _save(job, switched=False)
     _assert_dest_safe(dest, job)
-    _atomic_json(dest / MARKER, {"id": job["id"], "source": job["source"]})
+    files.write_json(dest / MARKER, {"id": job["id"], "source": job["source"]}, indent=2)
 
 
 def _dest_problem(dest: Path) -> str | None:
@@ -466,14 +466,14 @@ def _assert_match(source: Path, dest: Path) -> None:
 
 
 def _write_manifest(backup: Path) -> None:
-    files, _dirs = _inventory(backup)
+    found, _dirs = _inventory(backup)
     rows: list[dict[str, Any]] = [
         {"path": rel, "size": path.stat().st_size, "sha256": _digest(path)}
-        for rel, path in sorted(files.items())
+        for rel, path in sorted(found.items())
     ]
     total = sum(int(row["size"]) for row in rows)
-    _atomic_json(backup / "MANIFEST.json", {"files": rows})
-    _atomic_json(backup / "BACKUP_OK", {"files": len(rows), "bytes": total})
+    files.write_json(backup / "MANIFEST.json", {"files": rows}, indent=2)
+    files.write_json(backup / "BACKUP_OK", {"files": len(rows), "bytes": total}, indent=2)
 
 
 def _cleanup(job: Job) -> list[str]:
@@ -660,7 +660,8 @@ def _clear_job(job: Job) -> None:
 
 
 def _write_state(pointer: str | None, job: Job | None) -> None:
-    _atomic_json(paths.storage_file(), {"path": pointer, "job": job})
+    files.write_json(paths.storage_file(), {"path": pointer, "job": job}, indent=2)
+    _fsync_dir(paths.storage_file().parent)
 
 
 def _read_job() -> Job | None:
@@ -692,69 +693,14 @@ def _read_job() -> Job | None:
     )
 
 
-def _atomic_json(path: Path, payload: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = _mkstemp(path)
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    _fsync_dir(path.parent)
-
-
-def _mkstemp(path: Path) -> tuple[int, str]:
-    return tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-
-
 def _lock_path() -> Path:
     return paths.local_dir() / "storage.lock"
 
 
-def _acquire_lock() -> int:
-    path = _lock_path()
-    _clear_stale_lock()
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError as exc:
+def _acquire_lock() -> IO[bytes]:
+    lock = files.try_lock(_lock_path())
+    if lock is None:
         raise StorageBusy(
             "Records are already being moved. Wait for that to finish, then try again."
-        ) from exc
-    os.write(fd, str(os.getpid()).encode())
-    return fd
-
-
-def _release_lock(fd: int) -> None:
-    os.close(fd)
-    _lock_path().unlink(missing_ok=True)
-
-
-def _clear_stale_lock() -> None:
-    path = _lock_path()
-    if not path.is_file():
-        return
-    try:
-        pid = int(path.read_text(encoding="utf-8").strip() or "0")
-    except (OSError, ValueError):
-        pid = 0
-    if pid and _alive(pid):
-        return
-    path.unlink(missing_ok=True)
-
-
-def _alive(pid: int) -> bool:
-    if pid == os.getpid():
-        return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+        )
+    return lock

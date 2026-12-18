@@ -23,14 +23,14 @@ it later without touching the app or watchlist code.
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from . import files
 
 _SEARCH_URL = "https://symbol-search.tradingview.com/symbol_search/"
 _HEADERS = {
@@ -164,14 +164,7 @@ _WATCHLIST_LOCK = threading.Lock()
 def _save_watchlist(config_path: Path, cfg: dict[str, Any]) -> None:
     """Replace companies.json in one step (unique temp file, then rename), so a
     crash mid-write can never leave a truncated watchlist."""
-    fd, tmp = tempfile.mkstemp(dir=config_path.parent, prefix=config_path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(cfg, indent=2) + "\n")
-        os.replace(tmp, config_path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(config_path, cfg, indent=2)
 
 
 def load_watchlist(config_path: Path) -> dict[str, Any]:

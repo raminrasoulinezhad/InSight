@@ -279,10 +279,12 @@ reload, Python edits need an app restart.
   holdings. Snapshots are pruned once folded, so a store rebuild would hold
   days, not years.
   And `evaluate_and_notify` does nothing when there are no records at all.
-- **On-disk writes are concurrent:** routes are plain `def` and run in a thread pool, so any
-  read-modify-write of a JSON file needs a lock plus a unique temp name +
-  `os.replace` (see `notes.py`, `store.py`). A fixed temp name lets two writers
-  interleave.
+- **On-disk writes are concurrent:** routes are plain `def` and run in a thread pool,
+  and the daily scrape is another process. Every file goes through `files.write_json` /
+  `write_text` / `append` (one step, readable by this user only); a read-modify-write
+  needs a lock around it as well (see `notes.py`). `files.try_lock` is the one
+  cross-process lock. Never test a pid with `os.kill(pid, 0)`: on Windows that sends
+  it Ctrl+C.
 
 ## Architecture (data flow)
 
@@ -311,6 +313,7 @@ insight/
   jobs.py         the one browser-fetch slot and its progress
   interview_jobs.py  the interview queue; filing bullets into notes
   window.py       finding Chrome, the app window, its profile
+  files.py        the one way to write a file, and the cross-process lock
   errors.py       what the page is told when something breaks; insight.log
   scrape.py       insight-scrape CLI (targets, output, --source, --insider, prunes)
   batch.py        one scraper over many companies: cache, block streaks, progress

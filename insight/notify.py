@@ -41,11 +41,10 @@ back later for debugging / issue reports.
 
 from __future__ import annotations
 
+import contextlib
 import json
-import os
 import smtplib
 import ssl
-import tempfile
 import threading
 import urllib.parse
 import urllib.request
@@ -58,6 +57,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .aggregate import (
     _person_key,
     _txn_key,
@@ -136,18 +136,7 @@ def load_config(path: Path) -> dict[str, Any]:
 
 
 def _replace(path: Path, payload: dict[str, Any]) -> None:
-    """Atomically replace a JSON file (unique temp in the same folder, then
-    rename), so a reader never sees half a file. mkstemp creates it 0600, and
-    the rename keeps that: only this user can read it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, payload, indent=2)
 
 
 def save_config(path: Path, cfg: dict[str, Any]) -> None:
@@ -209,11 +198,9 @@ def _next_index(log_path: Path) -> int:
 
 def _append_log(log_path: Path, entry: dict[str, Any]) -> None:
     """Append one notification record as a JSON line. Never raises."""
-    try:
-        with log_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
-    except OSError:
-        pass  # the log is a debugging aid, not worth failing a scrape over
+    # A debugging aid, not worth failing a scrape over.
+    with contextlib.suppress(OSError):
+        files.append(log_path, json.dumps(entry) + "\n")
 
 
 _DETAIL_FIELDS = (

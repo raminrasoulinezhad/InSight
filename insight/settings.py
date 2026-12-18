@@ -23,13 +23,11 @@ The UI test suite asserts the two lists match.
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .paths import read_json
 
 # Split by brightness, because "follow my system" needs to know which theme to
@@ -120,13 +118,4 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> tuple[bool, str]:
 
 
 def _write(path: Path, settings: dict[str, Any]) -> None:
-    """Atomically replace the settings file (unique temp, then rename)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(settings, fh, indent=2)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, settings, indent=2)

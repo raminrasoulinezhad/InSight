@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from insight import __version__, app, instance, paths, profiles
+from insight import __version__, app, files, instance, paths, profiles
 from insight.web.server import Server
 
 
@@ -148,7 +148,7 @@ class TestClaim:
         """A fetch's worker threads can still be writing after main returns."""
         monkeypatch.setattr(app, "_serve", lambda args: 0)
         assert app.main(["--no-browser"]) == 0
-        assert instance._try_lock() is None
+        assert files.try_lock(home / "instance.lock") is None
         assert instance._held is not None
         instance._held.close()
 

@@ -17,16 +17,13 @@ and the last four characters so a saved key can be recognised.
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import llm, paths
+from . import files, llm, paths
 
 _WRITE_LOCK = threading.Lock()
 
@@ -214,18 +211,7 @@ def _read(path: Path) -> dict[str, dict[str, Any]]:
 
 def _write(path: Path, providers: dict[str, dict[str, Any]]) -> None:
     """Replace the file in one step, and keep it readable only by this user."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        os.chmod(tmp, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"providers": providers}, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-        os.chmod(path, 0o600)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, {"providers": providers}, indent=2)
 
 
 def _entry(saved: dict[str, dict[str, Any]], provider: Provider) -> dict[str, Any]:

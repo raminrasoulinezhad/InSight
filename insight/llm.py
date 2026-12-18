@@ -30,10 +30,10 @@ provider is a config line rather than code.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
-import tempfile
 import threading
 import time
 import urllib.error
@@ -44,6 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .paths import app_dir, read_json
 
 # A token is about four characters of English. Measured against a real 16.7 min
@@ -183,20 +184,8 @@ class Ledger:
                     ]
             cutoff = self._now() - 60
             self._calls = {k: [c for c in v if c[0] >= cutoff] for k, v in self._calls.items()}
-            try:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp = tempfile.mkstemp(
-                    dir=self._path.parent, prefix=self._path.name + ".", suffix=".tmp"
-                )
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                        json.dump({"calls": self._calls, "periods": self._periods}, fh)
-                    os.replace(tmp, self._path)
-                except BaseException:
-                    Path(tmp).unlink(missing_ok=True)
-                    raise
-            except Exception:
-                pass  # never lose a completion over a ledger write
+            with contextlib.suppress(Exception):  # never lose a completion over a ledger write
+                files.write_json(self._path, {"calls": self._calls, "periods": self._periods})
 
     # -- windows -----------------------------------------------------------
     def _recent(self, name: str) -> list[tuple[float, int, int]]:
@@ -571,15 +560,7 @@ def count_tokens(route: str, input_tokens: int, output_tokens: int) -> None:
             row["in"] = int(row.get("in", 0)) + max(0, int(input_tokens))
             row["out"] = int(row.get("out", 0)) + max(0, int(output_tokens))
             row["calls"] = int(row.get("calls", 0)) + 1
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, indent=1)
-                os.replace(tmp, path)
-            except BaseException:
-                Path(tmp).unlink(missing_ok=True)
-                raise
+            files.write_json(path, data, indent=1)
     except Exception:
         pass
 

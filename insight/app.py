@@ -31,7 +31,7 @@ import sys
 import threading
 import webbrowser
 
-from . import __version__, instance, notify, paths, storage, window
+from . import __version__, files, instance, notify, paths, storage, window
 from .web.server import Server
 
 
@@ -92,6 +92,9 @@ def _serve(args: argparse.Namespace) -> int:
         return 1
     except storage.StorageError as exc:
         print(f"Storage move is unfinished: {exc}", file=sys.stderr)
+    # Files from before 0.5 could be read by other users of this computer.
+    for name in paths.RECORD_NAMES:
+        files.make_private(paths.app_dir() / name)
     # An install from before the split kept the email password in notify.json,
     # which moves with the records (often into a synced folder).
     with contextlib.suppress(Exception):

@@ -26,7 +26,6 @@ company's notes change only when the user adds the bullets. The command line
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 import time
@@ -36,6 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .errors import UserError
 from .llm import Completion, LLMRouter, estimate_tokens
 
@@ -1384,20 +1384,7 @@ def mark_applied(video_id: str, company: str, path: Path | None = None) -> None:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    """Atomic replace, matching how notes.py guards its own file."""
-    import os
-    import tempfile
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=1)
-        os.replace(tmp, path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    files.write_json(path, payload, indent=1)
 
 
 # ---------------------------------------------------------------------------

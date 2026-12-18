@@ -12,22 +12,19 @@ started for it stops at once and leaves the window blank. So the first copy hold
 a lock for as long as it runs, and a later one opens the first one's address.
 
 The lock is an OS file lock, never "is the port free": the OS drops it on a
-crash, and on Windows a port can be shared. The file itself is never deleted,
-since two copies could then each lock a different one.
+crash, and on Windows a port can be shared.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import sys
 import time
 import urllib.request
 from pathlib import Path
 from typing import IO, Any, NamedTuple
 
-from . import __version__, paths
-from .storage import _atomic_json
+from . import __version__, files, paths
 
 # How long a second copy waits for one that is still starting, or closing.
 WAIT_SECONDS = 10.0
@@ -48,28 +45,9 @@ def _card() -> Path:
     return paths.local_dir() / "server.json"
 
 
-def _try_lock() -> IO[bytes] | None:
-    """The lock, held until the file is closed, or None when another copy has it."""
-    handle = (paths.local_dir() / "instance.lock").open("ab")
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (BlockingIOError, PermissionError):
-        handle.close()
-        return None
-    return handle
-
-
 def publish(url: str) -> None:
     """Say where this server is. Readable by this user only."""
-    _atomic_json(_card(), {"url": url, "pid": os.getpid(), "version": __version__})
+    files.write_json(_card(), {"url": url, "pid": os.getpid(), "version": __version__})
 
 
 def withdraw() -> None:
@@ -111,7 +89,7 @@ def claim() -> IO[bytes] | Running | None:
     global _held
     deadline = time.monotonic() + WAIT_SECONDS
     while True:
-        lock = _try_lock()
+        lock = files.try_lock(paths.local_dir() / "instance.lock")
         if lock is not None:
             _held = lock
             withdraw()  # one left by a crash

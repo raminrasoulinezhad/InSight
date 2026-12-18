@@ -25,6 +25,7 @@ jobs:
         # Pin the images. A "latest" tag moves to a new system on its own.
         os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15  # a hung test otherwise holds the job for hours
     defaults:
       run:
         shell: bash
