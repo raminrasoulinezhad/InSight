@@ -108,7 +108,9 @@ def test_a_wrong_recovery_key_changes_nothing(keychain):
     vault.put("a", "first-secret")
     kept = dict(keychain.kept)
     other = "-".join(["AAAA"] * 14)
-    for typed in ("", "nonsense", other, vault.recovery_key()[:-1] + "2"):
+    real = vault.recovery_key()
+    typo = real[:-1] + ("3" if real[-1] == "2" else "2")
+    for typed in ("", "nonsense", other, typo):
         with pytest.raises(errors.UserError):
             vault.restore(typed)
     assert keychain.kept == kept
