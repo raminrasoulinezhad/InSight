@@ -134,9 +134,9 @@ uv run insight-scrape --prune-browser-cache  # clear Chromium caches (keeps cook
 uv run pytest                  # everything, incl. the UI suite via a bridge
 node --test tests/webui/*.test.mjs   # browser-UI tests alone (Node's runner, no npm deps)
 uv run playwright install chromium   # once, for the end-to-end tests
-uv run ruff check insight tests
-uv run ruff format insight tests
-uv run mypy insight            # strict on the core
+uv run ruff check insight moneytor tests
+uv run ruff format insight moneytor tests
+uv run mypy insight moneytor   # strict on the core
 ```
 
 Typically installed editable (`uv tool install --editable .`): UI edits show on
@@ -150,6 +150,10 @@ reload, Python edits need an app restart.
 - **Type checking:** the pure core (`models`, `aggregate`, `batch`, `issuers`,
   `scrape`, `paths`) is **mypy --strict clean**. Playwright/HTTP glue (`sedi`,
   `app`, `notify`) is relaxed via per-module overrides. Keep new pure logic strict.
+- **`moneytor/` is a separate, stricter package:** all of it is mypy --strict and stays
+  at 99% coverage (CI checks it on its own). Money is `Decimal`, never `float`. It must
+  not import `insight`, and takes every path and the encryption from its caller. Nothing
+  in the app uses it yet.
 - **License:** Apache-2.0. Every `.py`/`.sh` gets the SPDX header from
   `.license-header.txt` (inserted by pre-commit) — don't hand-edit. The `.mjs` UI
   tests carry the same header with `//` comments, applied by hand since the hook
@@ -356,6 +360,15 @@ insight/
   models.py       InsiderTransaction schema + parsing helpers
   paths.py        per-user data/config/cache dirs (cross-platform)
   webui/          the single-page UI: index.html, css/, js/ (one file per tab)
+moneytor/         the portfolio engine; imports nothing of `insight` (a test checks)
+  domain/ aggregation/ fx/ tax/   accounts, holdings, Decimal money, USD<->CAD, tax fit
+  connectors/     Questrade and Wealthsimple, behind one protocol; the app supplies
+                  where tokens are kept (`TokenStore`)
+  service.py      log in and fetch everyone's accounts; the demo portfolio
+  persistence/    last portfolio (encrypted by the functions the app passes in), choices
+  presentation/   rows, donut slices, search and tax text for the page
+  reporting/      the portfolio as Markdown or PDF
+  config/         reads an old MoneyTor `.env`, for importing it once
 tests/            pytest + tests/webui/ (Node) + test_e2e_browser.py (Playwright)
 ```
 

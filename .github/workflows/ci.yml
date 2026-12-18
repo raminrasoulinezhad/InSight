@@ -68,13 +68,13 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit == 'true'
 
       - name: Ruff lint
-        run: uv run ruff check insight tests
+        run: uv run ruff check insight moneytor tests
 
       - name: Ruff format check
-        run: uv run ruff format --check insight tests
+        run: uv run ruff format --check insight moneytor tests
 
       - name: Type check (mypy)
-        run: uv run mypy insight
+        run: uv run mypy insight moneytor
 
       # Includes the browser-UI suite (tests/test_webui_js.py runs node).
       - name: Tests
@@ -84,4 +84,6 @@ jobs:
       # The floor only goes up. Raise it when coverage does.
       - name: Tests, with the coverage floor
         if: runner.os == 'Linux'
-        run: uv run pytest --cov --cov-fail-under=79
+        run: |
+          uv run pytest --cov --cov-fail-under=79
+          uv run coverage report --include="moneytor/*" --fail-under=99
