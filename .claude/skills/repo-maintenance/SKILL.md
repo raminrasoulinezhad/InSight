@@ -123,8 +123,7 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
 
 ### B. Dead code
 - Python: `uv run --with vulture vulture insight --min-confidence 60`. Expected
-  false positives: `do_GET/do_POST/do_DELETE/log_message` (http.server calls
-  them), dataclass and TypedDict fields (stored or asserted by tests),
+  false positives: the route functions in `insight/web/` (FastAPI calls them), dataclass and TypedDict fields (stored or asserted by tests),
   constants used only by tests. Commented-out code: `uv run ruff check --select ERA insight`.
   (`print` is the CLI's output in scrape, sedi, batch and interviews: not debt.)
 - UI functions and top-level consts used only at their definition:
@@ -173,21 +172,20 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
 - Step 1's watched test run is this lane's main check: a leak or an
   isolation-only failure is T1, never "flaky". Note every leaked file, not
   just the loudest: one leak can hide another.
-- Import-time side effects: a module-level call that creates a file (for
-  example `CONFIG = paths.config_file()` in `app.py` seeds a watchlist) runs
+- Import-time side effects: a module-level call that creates a file runs
   before any fixture. Find them with
   `grep -nE '^[A-Z_]+ = paths\.' insight/*.py`; the conftest guard is what
   keeps them harmless, so never remove it.
 - Alert tests date trades relative to today (`days_ago()` or an equivalent); a
   fixed date silently disables them once it passes `ALERT_HORIZON_DAYS`.
 - Coverage gaps that matter: notify, store, storage, stakes, sedi and edgar
-  parsing, llm routing. `scrape.py`'s CLI glue and `app.py` handlers are
+  parsing, llm routing. `scrape.py`'s CLI glue and `insight/web/` routes are
   covered through HTTP tests; low numbers there are expected.
 - Tests that assert nothing, are skipped, or duplicate another.
 
 ### E. Docs tell the truth
 - Modules: `for m in insight/*.py; do b=$(basename $m); [ $b = __init__.py ] || grep -q "  $b" CLAUDE.md || echo $b; done`.
-- Routes: compare app.py's routes with the route list in CLAUDE.md's Layout.
+- Routes: compare `insight/web/`'s routes with the route list in CLAUDE.md's Layout.
 - Commands and flags in CLAUDE.md, README.md and DEVELOPER_README.md exist
   (`uv run insight-scrape --help`, `uv run insight --help`).
 - Names of removed things in comments, docstrings, `.env.example` and docs:

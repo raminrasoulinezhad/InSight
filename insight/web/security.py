@@ -1,0 +1,109 @@
+# Copyright (c) 2026 Seyedramin Rasoulinezhad
+# SPDX-License-Identifier: Apache-2.0
+# Licensed under the Apache License, Version 2.0. You may obtain a copy at
+# http://www.apache.org/licenses/LICENSE-2.0. Provided "AS IS", WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+"""What every request passes before a route sees it, and every reply after."""
+
+from __future__ import annotations
+
+import urllib.parse
+
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import PlainTextResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .replies import reply
+
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+# The largest real body is a company's note.
+MAX_BODY = 1_000_000
+
+_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    # No other site may frame this app and steer clicks inside it.
+    "X-Frame-Options": "DENY",
+}
+
+
+class Guard:
+    """Wraps the whole app, so a new route is covered without doing anything."""
+
+    def __init__(self, app: ASGIApp, bound: str) -> None:
+        self._app = app
+        self._bound = bound
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return
+        started = False
+
+        async def send_with_headers(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+                MutableHeaders(scope=message).update(_HEADERS)
+            await send(message)
+
+        headers = Headers(scope=scope)
+        refusal: Response | None = None
+        body: bytes | None = b""
+        if self._foreign(headers):
+            refusal = PlainTextResponse("forbidden", 403)
+        else:
+            body = await _read(headers, receive)
+            if body is None:
+                refusal = reply(413, ok=False, msg="That is too large to save.")
+        if refusal is not None:
+            await refusal(scope, receive, send_with_headers)
+            return
+
+        async def replay() -> Message:
+            nonlocal body
+            if body is None:  # read once already; what is left is the client leaving
+                return await receive()
+            message = {"type": "http.request", "body": body, "more_body": False}
+            body = None
+            return message
+
+        try:
+            await self._app(scope, replay, send_with_headers)
+        except Exception:
+            # Already logged and answered by the error handler, which re-raises
+            # for the server to log again, unredacted.
+            if not started:
+                raise
+
+    def _foreign(self, headers: Headers) -> bool:
+        """Whether another website made this request through the browser.
+
+        Any page can POST to 127.0.0.1, so without this a site could point the
+        alerts at its own ntfy topic or move the records folder. The Host check
+        stops DNS rebinding (a site's name pointed at this machine) reading data.
+        """
+        host_header = headers.get("host") or ""
+        try:
+            host = urllib.parse.urlsplit("//" + host_header).hostname or ""
+        except ValueError:
+            return True
+        origin = headers.get("origin")
+        return (host not in _LOCAL_HOSTS and host != self._bound) or (
+            origin is not None and origin.partition("://")[2] != host_header
+        )
+
+
+async def _read(headers: Headers, receive: Receive) -> bytes | None:
+    """The whole body, or None when it is over the limit."""
+    if int(headers.get("content-length") or 0) > MAX_BODY:
+        return None
+    body = b""
+    while True:
+        message = await receive()
+        body += bytes(message.get("body", b""))
+        if len(body) > MAX_BODY:
+            return None
+        if not message.get("more_body"):
+            return body

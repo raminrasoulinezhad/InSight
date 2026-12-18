@@ -105,7 +105,7 @@ data services.
 - **Scrapers:** Playwright + playwright-stealth for SEDI (headful, persistent
   profile; it is CAPTCHA-walled). EDGAR is plain HTTP.
 - **UI:** one self-contained `insight/webui/index.html` (vanilla JS) served by
-  `http.server`. No build step, no frontend deps.
+  FastAPI + uvicorn (one worker, loopback). No build step, no frontend deps.
 - **Storage:** plain JSON in a per-user app folder (`paths.py`). Each scrape writes
   a dated snapshot; `store.py` folds them **once** into a deduplicated `store.json`
   and thereafter reads only genuinely new snapshots, so startup never re-parses a
@@ -264,7 +264,12 @@ reload, Python edits need an app restart.
 - **Anything needing a real browser** (keyboard, focus, computed styles, layout)
   goes in `tests/test_e2e_browser.py`. Keep it small — it is ~6× slower than the
   rest of the suite combined.
-- **Only this app may call its API.** `Handler._refused` answers 403 to a
+- **Every request passes `web/security.py:Guard`** (an outer wrapper, so a new route
+  is covered without doing anything): foreign Origin/Host, body size, reply headers.
+  Error text never reaches the page: `errors.report` logs the detail to `insight.log`
+  and returns the exception's type and an id. A message meant for the person is a
+  `UserError`.
+- **Only this app may call its API.** `Guard._foreign` answers 403 to a
   request whose `Origin` is another site or whose `Host` is not this machine:
   any page in the browser can POST to 127.0.0.1, and DNS rebinding can read it.
 - **An unreadable JSON file is moved aside, never overwritten**
@@ -274,7 +279,7 @@ reload, Python edits need an app restart.
   holdings. Snapshots are pruned once folded, so a store rebuild would hold
   days, not years.
   And `evaluate_and_notify` does nothing when there are no records at all.
-- **On-disk writes are concurrent:** the server is a `ThreadingHTTPServer`, so any
+- **On-disk writes are concurrent:** routes are plain `def` and run in a thread pool, so any
   read-modify-write of a JSON file needs a lock plus a unique temp name +
   `os.replace` (see `notes.py`, `store.py`). A fixed temp name lets two writers
   interleave.
@@ -299,11 +304,14 @@ insight-scrape ──> batch.scrape_many ──> sedi.SediScraper / edgar.EdgarS
 
 ```
 insight/
-  app.py          local HTTP server + API: /api/data, insiders (people), insider-search,
-                  insider-finds, watchlist, search, notes (+ /summarize), nicknames,
-                  alarms, notifications, notify/{config,settings,test}, stakes, storage,
-                  settings, autostart, sedi-page, refresh (+ /status), ai,
-                  interviews (+ /preview, /apply, /add)
+  app.py          the `insight` command: arguments, one instance, window or browser
+  web/            the HTTP API, one route file per topic (companies, insiders, fetching,
+                  interviews, alarms, stakes, settings, pages) + security.py, server.py
+  refresh.py      what Fetch all and Find companies do, in a background thread
+  jobs.py         the one browser-fetch slot and its progress
+  interview_jobs.py  the interview queue; filing bullets into notes
+  window.py       finding Chrome, the app window, its profile
+  errors.py       what the page is told when something breaks; insight.log
   scrape.py       insight-scrape CLI (targets, output, --source, --insider, prunes)
   batch.py        one scraper over many companies: cache, block streaks, progress
   sedi.py         SEDI scraper (headful, persistent profile, saved report pages)

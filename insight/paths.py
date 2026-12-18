@@ -69,6 +69,8 @@ LOCAL_NAMES: tuple[str, ...] = (
     "storage.lock",
     "instance.lock",
     "server.json",
+    "insight.log",
+    "insight.log.1",
     "ai.json",
     "notify-secrets.json",
 )

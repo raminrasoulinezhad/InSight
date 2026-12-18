@@ -11,8 +11,10 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 authors = [{ name = "Seyedramin Rasoulinezhad" }]
 dependencies = [
+    "fastapi>=0.115",
     "playwright==1.60.0",
     "playwright-stealth==2.0.3",
+    "uvicorn>=0.30",
     "youtube-transcript-api>=1.0",
 ]
 
@@ -94,7 +96,7 @@ warn_unused_configs = true
 # analogue of MoneyTor's Qt UI layer — relax them rather than fight Any-typed
 # third-party surfaces.
 [[tool.mypy.overrides]]
-module = ["insight.sedi", "insight.app", "insight.notify"]
+module = ["insight.sedi", "insight.notify"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false

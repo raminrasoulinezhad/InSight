@@ -706,7 +706,7 @@ a picker — when a name is ambiguous you choose, it never silently guesses.
 
 ## The application window
 
-A self-contained local web app — the server is Python stdlib only, no X11 needed —
+A self-contained local web app — the server is FastAPI on uvicorn, loopback only, no X11 needed —
 rendering a scrollable feed of boxes, one per insider, grouped by company. Each
 shows buy/sell/total counts, shares and dollars, a buy↔sell ratio bar, and who
 traded (name, role, individual/institution/buyback badge).
@@ -783,7 +783,7 @@ A SEDI fetch is minutes of a browser window doing nothing this page can see, so
 the progress bar is the only evidence the app has not hung.
 
 - `scrape_many(..., on_progress=cb)` calls `cb(done, total, label)` before each
-  fetch and once at the end. `app._progress` publishes it into the job state, and
+  fetch and once at the end. `jobs.progress` publishes it into the job state, and
   `/api/refresh/status` grows `done`, `total` and `label`; the UI polls every 1.5 s.
 - **`total` counts only companies actually fetched, not cache hits.** A repeat
   run serves most companies from cache in milliseconds; counting those would park
@@ -955,7 +955,13 @@ Two subtleties in the live-update path, both of which bit during development:
 pyproject.toml        packaging + the `insight` / `insight-scrape` commands
 install-desktop.sh    Linux app-menu launcher installer
 insight/
-  app.py              local HTTP server + API + the --window launcher
+  app.py              the `insight` command: arguments, one instance, window or browser
+  web/                the HTTP API: one route file per topic, security.py, server.py
+  refresh.py          what Fetch all and Find companies do, in a background thread
+  jobs.py             the one browser-fetch slot and its progress
+  interview_jobs.py   the interview queue; filing bullets into notes
+  window.py           finding Chrome, the app window, its profile
+  errors.py           what the page is told when something breaks; insight.log
   scrape.py           insight-scrape CLI (targets, output, prune commands)
   batch.py            one scraper over many companies: cache, block streaks, progress
   sedi.py             SEDI scraper (headful, persistent profile, bot-walled)
@@ -1010,11 +1016,11 @@ Network/browser code is isolated behind pure helpers (`_extract_tickers`,
 rather than live HTTP. Don't unit-test the live fetch.
 
 `tests/test_app_http.py` covers the HTTP layer for real: it binds a
-`ThreadingHTTPServer` on an ephemeral port and talks to it over loopback —
+`web.server.Server` on an ephemeral port and talks to it over loopback —
 routing, status codes, and the JSON shapes the UI depends on. Every path the
 handler touches (`DATA_DIR`, `CONFIG`, the `paths.*_file()` helpers) is
 monkeypatched into `tmp_path`, so a test can never touch the developer's own app
-folder, and `_do_refresh` is stubbed because the real job launches a browser.
+folder, and `refresh.do_refresh` is stubbed because the real job launches a browser.
 
 ### 2. `tests/webui/` — UI logic (Node's built-in runner)
 

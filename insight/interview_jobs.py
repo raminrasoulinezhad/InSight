@@ -15,7 +15,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from . import interviews, notes, paths, settings
+from . import errors, interviews, notes, paths, settings
 
 # Interviews have their own queue, apart from the refresh slot: they need no
 # browser, so a link pasted during a Fetch all (or during another interview)
@@ -96,7 +96,7 @@ def summarize_note(key: str, company: str, draft: str | None = None) -> tuple[bo
             router = ClaudeCodeRouter(prefs["claude_model"])
         return True, {"previous": note, "bullets": note_summary.suggest(router, company, note)}
     except Exception as e:
-        return False, {"msg": f"Could not summarize: {e}"}
+        return False, {"msg": f"Could not summarize: {errors.report(e)}"}
 
 
 def engines() -> dict[str, dict[str, object]]:
@@ -168,19 +168,21 @@ def read_one(job: dict[str, Any]) -> None:
         published = interviews.fetch_published(vid)
         transcript = interviews.fetch_transcript(vid)
         if not transcript.strip():
-            raise ValueError("this video has no captions to read")
+            raise errors.UserError("this video has no captions to read")
 
         engine = job.get("engine") or "free"
         router = None
         if engine == "free":
             router = default_router()
             if not router.routes:
-                raise ValueError("no AI key is turned on. Open Settings, then AI, and add one.")
+                raise errors.UserError(
+                    "no AI key is turned on. Open Settings, then AI, and add one."
+                )
         else:
             from .claude_code import executable
 
             if not executable():
-                raise ValueError("Claude Code is not installed here (no `claude` command).")
+                raise errors.UserError("Claude Code is not installed here (no `claude` command).")
 
         say(
             message={
@@ -210,7 +212,7 @@ def read_one(job: dict[str, Any]) -> None:
     except NoRouteAvailable as e:
         say(state="failed", message=f"every LLM route declined: {str(e).splitlines()[0]}")
     except Exception as e:
-        say(state="failed", message=f"{type(e).__name__}: {e}")
+        say(state="failed", message=errors.report(e))
 
 
 def mention(video_id: str, company: str) -> dict[str, Any] | None:

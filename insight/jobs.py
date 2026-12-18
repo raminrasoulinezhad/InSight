@@ -45,6 +45,36 @@ PHASE_BY_PREFIX = {
 }
 
 
+def snapshot() -> dict[str, Any]:
+    """The job as it stands, safe to serialise while it goes on."""
+    with lock:
+        return {**job, "phases": [dict(p) for p in job.get("phases") or []]}
+
+
+def take(message: str) -> bool:
+    """Claim the slot for a new job. False when one is running."""
+    with lock:
+        if job["running"]:
+            return False
+        job.update(
+            running=True,
+            finished=False,
+            ok=False,
+            warn=False,
+            attention=False,
+            phase="",
+            message=message,
+            date=None,
+            # without this the new run inherits the last one's bar and opens at
+            # 100%
+            done=0,
+            total=0,
+            label="",
+            phases=[],
+        )
+        return True
+
+
 def phase_row(name: str) -> dict[str, Any] | None:
     """Caller holds `lock`."""
     rows: list[dict[str, Any]] = job.get("phases") or []

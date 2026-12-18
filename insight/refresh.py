@@ -12,12 +12,13 @@ Both drive the one SEDI browser, so both take the job slot in `jobs`.
 from __future__ import annotations
 
 import contextlib
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from . import jobs, paths
+from . import errors, jobs, paths
 from .issuers import load_watchlist
 
 # The insider search is a *browser* job, so it shares the refresh job slot rather
@@ -97,9 +98,8 @@ def do_insider_search(name: str) -> None:
                 running=False,
                 finished=True,
                 ok=False,
-                message=f"Insider search failed: {type(e).__name__}: {e}",
+                message=f"Insider search failed: {errors.report(e)}",
             )
-        traceback.print_exc()
     finally:
         # The browser has closed, so its caches are safe to drop; the cookie that
         # carries the solved CAPTCHA is never touched.
@@ -537,8 +537,7 @@ def do_refresh(source: str = "all") -> None:
                     targets, sedi_out, force=False, max_age_hours=FRESH_HOURS
                 )
             except Exception as e:
-                sedi_out["error"] = f"{type(e).__name__}: {e}"
-                traceback.print_exc()
+                sedi_out["error"] = errors.report(e)
             jobs.finish_phase("SEDI", sedi_out, len(sedi_targets))
             # EDGAR reads which companies SEDI covers, so it waits until that
             # snapshot is written.
@@ -551,8 +550,7 @@ def do_refresh(source: str = "all") -> None:
                         targets, edgar_out, force=False, max_age_hours=FRESH_HOURS
                     )
                 except Exception as e:
-                    edgar_out["error"] = f"{type(e).__name__}: {e}"
-                    traceback.print_exc()
+                    edgar_out["error"] = errors.report(e)
             jobs.finish_phase("SEC EDGAR", edgar_out, len(edgar_targets))
             jobs.set_phase(
                 "Followed insiders: ", "Searching SEDI and EDGAR for the insiders you follow…"
@@ -560,8 +558,7 @@ def do_refresh(source: str = "all") -> None:
             try:
                 people = people_phase(people_out, max_age_hours=FRESH_HOURS)
             except Exception as e:
-                people_out["error"] = f"{type(e).__name__}: {e}"
-                traceback.print_exc()
+                people_out["error"] = errors.report(e)
             jobs.finish_phase("Followed insiders", people_out, len(people))
             try:
                 from .edgar import EdgarClient
@@ -617,9 +614,8 @@ def do_refresh(source: str = "all") -> None:
                 finished=True,
                 ok=False,
                 phase="",
-                message=f"Refresh failed: {type(e).__name__}: {e}",
+                message=f"Refresh failed: {errors.report(e)}",
             )
-        traceback.print_exc()
 
 
 def suggestions() -> list[dict[str, Any]]:
@@ -676,3 +672,20 @@ def fetch_all_summary(
         clauses.append(f"{name}: {', '.join(parts)}")
     head = "Done" if got_any else "Nothing fetched"
     return got_any, warn, f"{head}. {'; '.join(clauses)}."
+
+
+def start(source: str) -> bool:
+    """Run a fetch in the background. False when the browser is taken."""
+    if not jobs.take("Starting…"):
+        return False
+    threading.Thread(target=do_refresh, args=(source,), daemon=True).start()
+    return True
+
+
+def start_insider_search(name: str) -> bool:
+    """Look one person up on SEDI in the background. False when the browser is taken."""
+    if not jobs.take(f"Starting SEDI search for “{name}”…"):
+        return False
+    insider_result.update(name=name, companies=[], unresolved=[])
+    threading.Thread(target=do_insider_search, args=(name,), daemon=True).start()
+    return True

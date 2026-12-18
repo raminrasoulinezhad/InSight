@@ -26,12 +26,11 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from insight import app, jobs, paths, refresh
+from insight import jobs, paths, refresh
 
 playwright_api = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
 
@@ -72,7 +71,7 @@ def _rec(name="Jane Doe", ticker="ABC", d="2026-06-01", shares=100):
 
 
 @pytest.fixture
-def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
+def served(server_url: str, tmp_path: Path, monkeypatch) -> Iterator[str]:
     """The real app, on an ephemeral port, with all state under tmp_path."""
     data = tmp_path / "data"
     data.mkdir()
@@ -106,15 +105,7 @@ def served(tmp_path: Path, monkeypatch) -> Iterator[str]:
         aggregate._records_cache.clear()
         aggregate._view_cache.clear()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    threading.Thread(
-        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    ).start()
-    try:
-        yield f"http://127.0.0.1:{httpd.server_address[1]}/"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    yield server_url
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@
 
 `app.py` is the app's least-covered file: the pure modules behind it are well
 tested, but nothing exercised the routing, status codes or JSON shapes the UI
-actually depends on. These bind a real ThreadingHTTPServer on an ephemeral port
+actually depends on. These bind a real server on an ephemeral port
 and talk to it over the loopback — no browser, no outside network, and every
 path redirected into tmp_path so a test can never touch the user's own data.
 """
@@ -17,18 +17,20 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import sys
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
-from insight import __version__, app, interview_jobs, jobs, paths, refresh
+from insight import __version__, interview_jobs, jobs, notify, paths, refresh
+from insight.web.security import MAX_BODY
 
 
 def rec(ticker="ABC", name="Jane Doe", d="2026-06-01", shares=100):
@@ -84,7 +86,7 @@ class Client:
 
 
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch) -> Iterator[Client]:
+def client(server_url: str, tmp_path: Path, monkeypatch) -> Iterator[Client]:
     data = tmp_path / "data"
     data.mkdir()
     (data / "insider_2026-06-30.json").write_text(
@@ -114,18 +116,7 @@ def client(tmp_path: Path, monkeypatch) -> Iterator[Client]:
         aggregate._records_cache.clear()
         aggregate._view_cache.clear()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-    # serve_forever polls at 0.5 s by default, and shutdown() waits for the next
-    # tick — which would put half a second on every teardown in this file.
-    serve = threading.Thread(
-        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    )
-    serve.start()
-    try:
-        yield Client(f"http://127.0.0.1:{httpd.server_address[1]}")
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    yield Client(server_url.rstrip("/"))
 
 
 class TestPageAndAssets:
@@ -439,6 +430,67 @@ class TestOtherSitesAreRefused:
         origin = {"Origin": client.base.rstrip("/")}
         assert self.raw(client, "GET", "/api/notify/config", {}) == 200
         assert self.raw(client, "POST", "/api/notes", {**origin, "Host": host}) != 403
+
+
+class TestHostileRequests:
+    """What reaches the socket is not always what the page would send."""
+
+    def send(self, client: Client, head: str, body: bytes = b"") -> bytes:
+        where = urllib.parse.urlsplit(client.base)
+        request = f"{head}\r\nHost: {where.netloc}\r\nConnection: close\r\n"
+        if "Content-Type" not in head:
+            request += "Content-Type: application/json\r\n"
+        with socket.create_connection((where.hostname, where.port), timeout=5) as sock:
+            sock.sendall(request.encode() + b"\r\n" + body)
+            got = b""
+            while part := sock.recv(65536):
+                got += part
+        return got
+
+    @pytest.mark.parametrize(
+        "path", ["/api/stakes", "/api/notes", "/api/storage", "/api/ai", "/api/alarms"]
+    )
+    def test_a_broken_body_gets_an_answer(self, client: Client, path: str):
+        got = self.send(client, f"POST {path} HTTP/1.1\r\nContent-Length: 4", b"{bad")
+        assert got.startswith(b"HTTP/1.1 400"), got[:80]
+        assert json.loads(got.partition(b"\r\n\r\n")[2]) == {"ok": False, "msg": "bad request"}
+
+    def test_a_negative_length_does_not_hang(self, client: Client):
+        got = self.send(client, "POST /api/notes HTTP/1.1\r\nContent-Length: -1")
+        assert got.startswith(b"HTTP/1.1 400")
+
+    def test_an_announced_huge_body_is_refused_unread(self, client: Client):
+        got = self.send(client, "POST /api/notes HTTP/1.1\r\nContent-Length: 2000000")
+        assert got.startswith(b"HTTP/1.1 413")
+
+    def test_a_huge_body_with_no_length_is_refused(self, client: Client):
+        # One byte over, so nothing is left unread when the answer comes.
+        chunk = f"{MAX_BODY + 1:x}\r\n".encode() + b"x" * (MAX_BODY + 1)
+        got = self.send(client, "POST /api/notes HTTP/1.1\r\nTransfer-Encoding: chunked", chunk)
+        assert got.startswith(b"HTTP/1.1 413")
+
+    def test_the_api_is_not_described_to_strangers(self, client: Client):
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path)[0] == 404
+
+
+def test_a_crash_says_what_kind_and_keeps_the_rest_in_the_log(
+    client: Client, tmp_path: Path, monkeypatch, capfd
+):
+    def boom(*_a, **_k):
+        raise RuntimeError("token-in-the-message /secret/path")
+
+    monkeypatch.setattr(paths, "local_dir", lambda: tmp_path)
+    monkeypatch.setattr(notify, "recent_runs", boom)
+    status, d = client.get("/api/notifications")
+    assert status == 500 and d["ok"] is False
+    assert "RuntimeError" in d["msg"] and "token-in-the-message" not in d["msg"]
+    log = tmp_path / "insight.log"
+    assert d["msg"].partition("error ")[2][:6] in log.read_text(encoding="utf-8")
+    assert "token-in-the-message" in log.read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        assert log.stat().st_mode & 0o777 == 0o600
+    assert capfd.readouterr().err.count("Traceback") == 1, "uvicorn must not log it again"
 
 
 class TestRefresh:

@@ -224,11 +224,12 @@ class TestPathsWithSpaces:
     def test_xml_special_characters_in_a_path_are_escaped(self, home: Path, monkeypatch):
         # plistlib handles this; hand-written XML silently would not.
         as_platform(monkeypatch, "darwin")
-        monkeypatch.setattr(autostart.shutil, "which", lambda _: "/home/a&b/<x>/insight")
+        monkeypatch.setattr(autostart.shutil, "which", lambda _: "/opt/a&b/<x>/insight")
         autostart.enable()
         with autostart.entry_path().open("rb") as fh:
             plist = plistlib.load(fh)
-        assert plist["ProgramArguments"][0] == "/home/a&b/<x>/insight"
+        # Resolved, as macOS redirects some folders.
+        assert plist["ProgramArguments"][0] == str(Path("/opt/a&b/<x>/insight").resolve())
 
 
 class TestStatus:
