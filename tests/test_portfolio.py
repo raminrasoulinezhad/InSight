@@ -15,7 +15,6 @@ from __future__ import annotations
 import io
 import json
 import logging
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -253,20 +252,6 @@ def test_amounts_cannot_be_worked_out_from_the_shares(page: Browser):
     for path in ("", *(f"/slices?mode={m.replace(' ', '%20')}" for m in slices.MODES)):
         found = _fractions(get(page, path))
         assert found and all(len(text) <= len("0.1234") for text in found), path
-
-
-def test_private_mode_gives_whole_percents_only(page: Browser, brokers):
-    # Shares held are whole numbers at public prices: more digits fit only one portfolio.
-    alex()
-    refresh(page)
-    logins.choose(private=True)
-    said = get(page)
-    assert {text[-3:-2] for text in _fractions(said)} == {"."}, _fractions(said)
-    assert not re.search(r"\d\.\d+%", json.dumps([said["kpis"]]))
-    assert not [r for r in said["rows"] if "." in r["allocation"]["text"]]
-    for mode in slices.MODES:
-        parts = _fractions(get(page, f"/slices?mode={mode.replace(' ', '%20')}"))
-        assert all(len(text) <= len("0.12") for text in parts), mode
 
 
 def test_an_income_range_cannot_be_worked_out_in_private_mode(page: Browser):

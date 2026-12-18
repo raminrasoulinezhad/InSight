@@ -47,15 +47,14 @@ def holdings(
 
 @router.get("/slices")
 def slices(mode: str = "Holdings", accounts: str = "") -> JSONResponse:
-    choices = logins.choices()
-    model = service.model(service.live.current(), choices, accounts)
+    model = service.model(service.live.current(), logins.choices(), accounts)
     parts = donuts.slices(mode, model.rows)
     return reply(
         modes=donuts.MODES,
         slices=[
             {
                 "label": p.label,
-                "fraction": serialize.share(p.fraction, choices.private),
+                "fraction": serialize.share(p.fraction),
                 "detail": p.detail,
             }
             for p in parts
