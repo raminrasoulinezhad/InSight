@@ -160,7 +160,8 @@ reload, Python edits need an app restart.
   counts and income ranges out (`serialize.py`); a new field that shows money must do the
   same, and `test_private_mode_never_sends_an_amount` must cover it. Invented demo data is
   never saved and never shown beside a real login. Questrade's token works once: a new
-  one must be saved before anything else can go wrong, so closing waits for it. No test
+  one must be saved before anything else can go wrong, so closing waits for it and ignores
+  further signals. No test
   may reach a broker. There is no tab for it yet, only `/api/portfolio`.
 - **License:** Apache-2.0. Every `.py`/`.sh` gets the SPDX header from
   `.license-header.txt` (inserted by pre-commit) — don't hand-edit. The `.mjs` UI

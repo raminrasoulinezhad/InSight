@@ -913,7 +913,12 @@ for it yet.
 - **Wealthsimple's code.** The refresh stops and `refresh/status` has `needs_otp`, with an
   id. Any signed-in window may answer; the first one wins. It gives up after 5 minutes.
 - **Private mode is kept by the server:** amounts, share counts and income ranges are not
-  in any reply. Neither is the price of a GIC or bond, which is what it is worth.
+  in any reply. Neither is the price of a GIC or bond, which is what it is worth. Shares
+  of the whole are whole percents then: with more digits, whole share counts at public
+  prices fit only one portfolio. It hides amounts from someone looking at the page. A
+  patient person with many of its replies may still estimate them.
+- **Closing waits for a sign-in** under way, up to about two minutes, and ignores further
+  signals: the old Questrade token is spent, and the new one must be saved.
 - **Coming from MoneyTor:** close both apps and run `insight --import-moneytor FOLDER`. It
   shows counts, asks, copies what is not here yet with the tokens last, and reads it back.
   The old folder is not changed. From then on refresh in InSight only: a Questrade token
