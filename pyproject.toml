@@ -11,7 +11,9 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 authors = [{ name = "Seyedramin Rasoulinezhad" }]
 dependencies = [
+    "cryptography>=43",
     "fastapi>=0.115",
+    "keyring>=25",
     "playwright==1.60.0",
     "playwright-stealth==2.0.3",
     "uvicorn>=0.30",

@@ -75,6 +75,9 @@ LOCAL_NAMES: tuple[str, ...] = (
     "insight.log.1",
     "ai.json",
     "notify-secrets.json",
+    "secrets.enc",
+    "vault-key.json",
+    "vault.lock",
 )
 
 

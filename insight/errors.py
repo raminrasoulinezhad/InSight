@@ -43,7 +43,9 @@ def report(exc: BaseException) -> str:
     if isinstance(exc, UserError):
         return str(exc)
     ref = secrets.token_hex(3)
-    detail = "".join(traceback.format_exception(exc))
+    from . import vault  # it raises UserError, so it needs this module first
+
+    detail = vault.scrub("".join(traceback.format_exception(exc)))
     print(f"[error {ref}]\n{detail}", file=sys.stderr)
     try:
         _append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} error {ref}\n{detail}\n")
