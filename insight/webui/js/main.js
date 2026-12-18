@@ -186,6 +186,7 @@ document.getElementById("back").addEventListener("click", goBack);
 
 /* ---- settings dialog wiring ---- */
 document.getElementById("settings-open").addEventListener("click", () => openSettings());
+document.getElementById("lock").addEventListener("click", lockNow);
 document.getElementById("settings-close").addEventListener("click", closeSettings);
 document.getElementById("settings-nav").addEventListener("click", e => {
   const b = e.target.closest("button[data-page]");
@@ -215,6 +216,8 @@ document.getElementById("settings-pane").addEventListener("click", e => {
   }
   const clear = e.target.closest("[data-ai-clear]");
   if (clear) postAi({id: clear.dataset.aiClear, key:""});
+  const security = e.target.closest("[data-security]");
+  if (security) postSecurity(security.dataset.security);
 });
 document.getElementById("settings-pane").addEventListener("change", e => {
   if (e.target.id === "follow-system") setFollowSystem(e.target.checked);
@@ -314,7 +317,7 @@ function showUpdated(search){
 // very first paint instead of flipping on a second pass.
 watchSystemTheme();
 showUpdated(location.search);
-Promise.all([loadAlarms(), loadNotes(), loadNicknames(), loadTheme(), loadAutostart(), loadStorage()]).then(() => {
+Promise.all([loadAlarms(), loadNotes(), loadNicknames(), loadTheme(), loadAutostart(), loadStorage(), loadSecurity()]).then(() => {
   load();
   resumeRefresh();
 });

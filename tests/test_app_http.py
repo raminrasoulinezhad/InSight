@@ -30,7 +30,7 @@ from typing import ClassVar
 
 import pytest
 
-from insight import __version__, interview_jobs, jobs, notify, paths, refresh
+from insight import __version__, auth, interview_jobs, jobs, notify, paths, refresh
 from insight.web.security import MAX_BODY
 
 
@@ -57,6 +57,7 @@ class Client:
 
     def __init__(self, base: str):
         self.base = base
+        self.headers = {"Cookie": f"insight_session={auth.new_session()}", "X-InSight": "1"}
 
     def request(self, method: str, path: str, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -64,7 +65,7 @@ class Client:
             self.base + path,
             data=data,
             method=method,
-            headers={"Content-Type": "application/json"} if data else {},
+            headers={**self.headers, "Content-Type": "application/json"},
         )
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -222,7 +223,9 @@ class TestNotes:
         assert status == 400 and d["saved"] is False
 
     def test_malformed_json_is_a_400_not_a_crash(self, client: Client):
-        req = urllib.request.Request(client.base + "/api/notes", data=b"{not json", method="POST")
+        req = urllib.request.Request(
+            client.base + "/api/notes", data=b"{not json", method="POST", headers=client.headers
+        )
         try:
             urllib.request.urlopen(req, timeout=10)
             raise AssertionError("expected an error status")
@@ -422,7 +425,7 @@ class TestOtherSitesAreRefused:
     def raw(self, client: Client, method: str, path: str, headers: dict):
         req = urllib.request.Request(
             client.base + path, data=b"{}" if method == "POST" else None, method=method,
-            headers=headers,
+            headers={**client.headers, **headers},
         )  # fmt: skip
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -452,6 +455,7 @@ class TestHostileRequests:
     def send(self, client: Client, head: str, body: bytes = b"") -> bytes:
         where = urllib.parse.urlsplit(client.base)
         request = f"{head}\r\nHost: {where.netloc}\r\nConnection: close\r\n"
+        request += "".join(f"{k}: {v}\r\n" for k, v in client.headers.items())
         if "Content-Type" not in head:
             request += "Content-Type: application/json\r\n"
         with socket.create_connection((where.hostname, where.port), timeout=5) as sock:
@@ -540,7 +544,8 @@ class TestRefresh:
 
 
 def _headers(client: Client, path: str):
-    with urllib.request.urlopen(client.base + path, timeout=10) as r:
+    req = urllib.request.Request(client.base + path, headers=client.headers)
+    with urllib.request.urlopen(req, timeout=10) as r:
         return r.headers
 
 

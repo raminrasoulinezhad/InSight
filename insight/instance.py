@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import IO, Any, NamedTuple
 
-from . import __version__, files, paths
+from . import __version__, auth, files, paths
 
 # How long a second copy waits for one that is still starting, or closing.
 WAIT_SECONDS = 10.0
@@ -39,6 +39,20 @@ class Running(NamedTuple):
 
     url: str
     version: str
+    control: str = ""
+
+    def entry(self) -> str:
+        """An address that opens this InSight signed in, good once."""
+        request = urllib.request.Request(
+            f"{self.url}api/ticket",
+            method="POST",
+            headers={"X-InSight": "1", "X-InSight-Control": self.control},
+        )
+        try:
+            with _opener().open(request, timeout=5) as reply:
+                return f"{self.url}?ticket={json.load(reply)['ticket']}"
+        except (OSError, ValueError, KeyError):
+            return self.url  # the page there says what to do
 
 
 def _card() -> Path:
@@ -47,7 +61,8 @@ def _card() -> Path:
 
 def publish(url: str) -> None:
     """Say where this server is. Readable by this user only."""
-    files.write_json(_card(), {"url": url, "pid": os.getpid(), "version": __version__})
+    card = {"url": url, "pid": os.getpid(), "version": __version__, "control": auth.control}
+    files.write_json(_card(), card)
 
 
 def withdraw() -> None:
@@ -55,12 +70,15 @@ def withdraw() -> None:
     _card().unlink(missing_ok=True)
 
 
+def _opener() -> urllib.request.OpenerDirector:
+    # No proxy: the address is this computer, whatever http_proxy says.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def ping(url: str) -> dict[str, Any] | None:
     """What the InSight at `url` says it is, or None when none answers there."""
     try:
-        # No proxy: the address is this computer, whatever http_proxy says.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"{url}api/ping", timeout=2) as reply:
+        with _opener().open(f"{url}api/ping", timeout=2) as reply:
             answer = json.load(reply)
     except (OSError, ValueError):
         return None
@@ -78,7 +96,7 @@ def find_running() -> Running | None:
     # A card left by a crash can name a port something else has taken since.
     if answer is None or answer.get("pid") != pid:
         return None
-    return Running(url, str(answer.get("version")))
+    return Running(url, str(answer.get("version")), str(card.get("control", "")))
 
 
 def claim() -> IO[bytes] | Running | None:

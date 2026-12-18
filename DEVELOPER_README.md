@@ -726,7 +726,7 @@ back to Playwright's Chromium) on all three platforms.
 **One instance per user** (`instance.py`). The first copy holds an OS file lock
 (`instance.lock`) for its whole run and writes its address to `server.json`, both in
 the per-OS folder. A later launch finds the lock taken, checks `GET /api/ping`, opens
-that address and exits 0; `--port` and `--host` are ignored then. A copy that is
+that address and exits 0; `--port` is ignored then. A copy that is
 still starting or closing is waited for, up to 10 s. The lock is taken before anything
 touches the records. The OS drops it on a crash, so there is nothing to clean up by
 hand. `insight-scrape` is a separate process and does not take it. A launch that meets
@@ -750,11 +750,34 @@ lives in the uv tools bin, `uv tool dir`).
 Watchlist companies with no data appear as empty cards, so coverage gaps stay
 visible.
 
+### Who gets in
+
+`auth.py` decides, `web/security.py` applies it to every request. A route needs a
+session unless `_OPEN` names it, so a new one is closed by default; a test walks them
+all. A change must also carry `Origin` (a browser always sends it) or `X-InSight: 1`.
+
+1. The launcher reads `control` from `server.json` (0600) and posts it to `/api/ticket`.
+2. It opens `/?ticket=…`, good once, for 30 seconds. `control` itself is never in a URL
+   or a command line.
+3. The server swaps the ticket for an `HttpOnly`, `SameSite=Strict` cookie. With a
+   passphrase set, it shows the sign-in page instead, unless "ask" is off.
+
+Sessions are kept in memory: they end after 12 idle hours, with **Lock now**, when the
+passphrase changes, and when the server stops. `auth.json` holds a scrypt hash only.
+The server listens on 127.0.0.1 and has no option for anything else.
+
+To call the API from a script: run `insight --no-browser`, open the printed link with
+something that keeps cookies, then send `X-InSight: 1` with each change.
+
 ### API
 
 | Route | Purpose |
 |---|---|
 | `GET /api/ping` | Which InSight this is: app, version, process id |
+| `GET,POST /api/login` | Whether there is a passphrase; sign in with it |
+| `POST /api/ticket` | A one-time way in, for the launcher (`X-InSight-Control`) |
+| `POST /api/lock` | End every session |
+| `GET /api/security`, `POST …/passphrase`, `POST …/ask` | The Security page in Settings |
 | `GET /api/data?months=N` | Companies view, filtered to the window |
 | `GET /api/insiders` | Insiders view (`/api/people` is the pre-rename alias) |
 | `GET /api/search?q=` | Issuer-name candidates |
@@ -978,7 +1001,9 @@ insight/
   note_summary.py     a long note -> a shorter suggestion, each bullet checked
   interviews.py       YouTube transcript -> per-company bullets
   llm.py              routes one LLM call across the free-tier keys turned on
-  ai.py               which LLM keys are on; keys typed in Settings stay local
+  ai.py               which LLM keys are on; keys typed in Settings go in the vault
+  vault.py            passwords and keys, encrypted; the key is in the OS keychain
+  auth.py             sessions, launcher tickets, the passphrase
   claude_code.py      the user's `claude` CLI as an interview engine
   settings.py         theme preferences; kept apart from notify.json
   profiles.py         Chromium cache caps + pruning (keeps cookies / CAPTCHA)

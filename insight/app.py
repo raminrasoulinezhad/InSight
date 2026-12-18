@@ -26,21 +26,25 @@ refresh; reload the page to see updates.
 from __future__ import annotations
 
 import argparse
+import getpass
 import sys
 import threading
 import webbrowser
 
-from . import __version__, ai, files, instance, notify, paths, storage, vault, window
+from . import __version__, auth, errors, files, instance, paths, storage, vault, window
 from .web.server import Server
 
 
 def _open_running(running: instance.Running, args: argparse.Namespace) -> int:
     """Show the InSight that is already open, instead of starting another."""
     print(f"InSight is already running at {running.url}")
+    url = running.entry()
     if args.no_browser:
+        print(f"Open it once, within {auth.TICKET_SECONDS} seconds: {url}")
         return 0
-    # The page turns this into "InSight was updated. Restart to finish."
-    url = running.url if running.version == __version__ else f"{running.url}?updated=1"
+    if running.version != __version__:
+        # The page turns this into "InSight was updated. Restart to finish."
+        url += ("&" if "?" in url else "?") + "updated=1"
     chrome = window.find_chrome() if args.window else None
     if chrome:
         window.open_app_window(chrome, url)
@@ -49,9 +53,27 @@ def _open_running(running: instance.Running, args: argparse.Namespace) -> int:
     return 0
 
 
+def _recover(new_passphrase: bool) -> int:
+    """In a terminal, because it must work when the app does not let you in."""
+    try:
+        if vault.is_wrapped() or not new_passphrase:
+            typed = getpass.getpass("Recovery key: ")
+            vault.restore(typed)
+            print("The saved passwords and keys can be opened again.")
+        if new_passphrase or vault.is_wrapped():
+            first = getpass.getpass("New passphrase: ")
+            if getpass.getpass("Again: ") != first:
+                raise errors.UserError("Those are not the same.")
+            auth.save_passphrase(first)
+            print("Passphrase saved. Open windows have to sign in again.")
+    except errors.UserError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="InSight insider-transaction app.")
-    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument(
         "--window",
@@ -59,8 +81,18 @@ def main(argv: list[str] | None = None) -> int:
         help="open as a standalone desktop window (chromeless); closing the last window quits "
         "the app, also for a browser tab using it",
     )
-    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--no-browser", action="store_true", help="print a one-time link instead")
+    ap.add_argument(
+        "--reset-passphrase", action="store_true", help="set a new passphrase, then exit"
+    )
+    ap.add_argument(
+        "--recovery-key",
+        action="store_true",
+        help="enter the recovery key when this computer's keychain has lost its copy, then exit",
+    )
     args = ap.parse_args(argv)
+    if args.reset_passphrase or args.recovery_key:
+        return _recover(args.reset_passphrase)
 
     # Before anything reads or writes records: a second copy must not.
     claimed = instance.claim()
@@ -97,17 +129,20 @@ def _serve(args: argparse.Namespace) -> int:
     # Versions before 0.5 kept these in plain text. Left there, and still used,
     # when there is nowhere to put the encryption key.
     try:
-        if notify.move_password_out(paths.notify_file()) | ai.move_keys_out():
+        if vault.move_old_secrets():
             print("Encrypted the saved passwords and keys.")
     except vault.VaultLocked as exc:
         print(exc, file=sys.stderr)
 
-    server = Server(args.host, args.port)
+    server = Server(args.port)
     if not server.start():
         print("Server did not come up in time.", file=sys.stderr)
         return 1
     instance.publish(server.url)
     print(f"InSight app serving at {server.url}")
+
+    def entry(seconds: float = auth.TICKET_SECONDS) -> str:
+        return f"{server.url}?ticket={auth.new_ticket(seconds)}"
 
     chrome = window.find_chrome() if args.window else None
     if args.window and not chrome:
@@ -119,7 +154,7 @@ def _serve(args: argparse.Namespace) -> int:
         if chrome:
             # A real application window, which owns the server: when the last one
             # closes, the server stops and we exit.
-            proc = window.open_app_window(chrome, server.url)
+            proc = window.open_app_window(chrome, entry())
             try:
                 window.wait_for_windows(proc)
             except KeyboardInterrupt:
@@ -127,8 +162,14 @@ def _serve(args: argparse.Namespace) -> int:
             print("Window closed — shutting down.")
         else:
             print("Press Ctrl+C to stop.")
-            if not args.no_browser:
-                threading.Timer(0.5, lambda: webbrowser.open(server.url)).start()
+            if args.no_browser:
+                minutes = auth.PRINTED_TICKET_SECONDS // 60
+                print(
+                    f"Open it once, within {minutes} minutes: {entry(auth.PRINTED_TICKET_SECONDS)}",
+                    flush=True,
+                )
+            else:
+                threading.Timer(0.5, lambda: webbrowser.open(entry())).start()
             server.wait()
     except KeyboardInterrupt:
         print("\nShutting down.")

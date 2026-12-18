@@ -65,6 +65,19 @@ function bellBtn(type, d){
 //   controls  the search box's hint, for a tab that uses the shared filter row
 const VIEWS = {};
 
+// The session ended (12 hours unused, Lock now elsewhere, or a restart): a reload
+// shows the sign-in page. Not while something is being typed, which it would lose.
+const plainFetch = globalThis.fetch;
+globalThis.fetch = async (...args) => {
+  const r = await plainFetch(...args);
+  if (r.status === 401){
+    if (document.querySelector("textarea"))
+      toast("Signed out. Copy what you typed, then reload the page.");
+    else location.reload();
+  }
+  return r;
+};
+
 async function getJson(url){ return (await fetch(url)).json(); }
 
 function render(){ return VIEWS[STATE.view].render(); }

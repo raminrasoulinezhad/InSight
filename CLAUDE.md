@@ -279,6 +279,10 @@ reload, Python edits need an app restart.
   Error text never reaches the page: `errors.report` logs the detail to `insight.log`
   and returns the exception's type and an id. A message meant for the person is a
   `UserError`.
+- **Every request needs a session** except the few paths in `_OPEN`
+  (`web/security.py`), so a new route is closed until named there. The launcher gets
+  one with a 30-second, single-use ticket (`auth.py`); with a passphrase set the
+  sign-in page asks too. Loopback only: never add a way to bind another address.
 - **Only this app may call its API.** `Guard._foreign` answers 403 to a
   request whose `Origin` is another site or whose `Host` is not this machine:
   any page in the browser can POST to 127.0.0.1, and DNS rebinding can read it.
@@ -342,6 +346,7 @@ insight/
   instance.py     one running app per user: OS file lock + the address later launches open
   issuers.py      name -> issuer resolver (TradingView) + watchlist add/remove
   interviews.py   YouTube transcript -> per-company bullets, matched to the watchlist
+  auth.py         who gets in: sessions, launcher tickets, the passphrase
   vault.py        passwords and keys, encrypted; the key is in the OS keychain
   ai.py           which LLM keys are on; keys typed in Settings go in the vault
   claude_code.py  the user's `claude` CLI as an interview engine (passes or one agent run)

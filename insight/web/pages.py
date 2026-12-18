@@ -11,10 +11,11 @@ from __future__ import annotations
 import os
 from importlib import resources
 
-from fastapi import APIRouter
-from starlette.responses import JSONResponse, PlainTextResponse, Response
+from fastapi import APIRouter, Request
+from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 
-from .. import __version__
+from .. import __version__, auth
+from .access import COOKIE, with_session
 from .replies import reply
 
 router = APIRouter()
@@ -26,11 +27,14 @@ _WEBUI = resources.files("insight").joinpath("webui")
 
 @router.get("/")
 @router.get("/index.html")
-def index() -> Response:
-    try:
-        return Response(_WEBUI.joinpath("index.html").read_bytes(), media_type="text/html")
-    except OSError:
-        return PlainTextResponse("UI file webui/index.html not found", 500)
+def index(request: Request, ticket: str = "", updated: str = "") -> Response:
+    if ticket:
+        # Straight back here without it, so it does not stay in the address bar.
+        back = RedirectResponse("/?updated=1" if updated else "/", 303)
+        token = auth.redeem(ticket)
+        return with_session(back, token) if token else back
+    page = "index.html" if auth.valid(request.cookies.get(COOKIE, "")) else "signin.html"
+    return Response(_WEBUI.joinpath(page).read_bytes(), media_type="text/html")
 
 
 def _asset(folder: str, name: str, kind: str) -> Response:

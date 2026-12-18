@@ -479,6 +479,69 @@ async function saveSecContact(){
   } catch(e){ toast("Could not save: " + e.message); }
 }
 
+async function loadSecurity(){
+  try { STATE.security = await getJson("/api/security"); } catch(e){ STATE.security = null; }
+  document.getElementById("lock").classList.toggle("hidden", !(STATE.security || {}).passphrase);
+}
+
+function securityPage(){
+  const s = STATE.security;
+  if (!s) return `<p class="settings-hint">Could not read the security settings.</p>`;
+  const recovery = STATE.recovery ? `
+    <div class="panel">
+      <b>Write down your recovery key</b>
+      <p class="settings-hint">It is shown only now. You need it if this computer's keychain
+        is lost, or to open an encrypted backup on another computer. Keep it on paper or in
+        a password manager, not beside your backups.</p>
+      <code class="startup-code">${esc(STATE.recovery)}</code>
+    </div>` : "";
+  const field = (id, label, kind) => `<div class="frow"><label for="${id}">${label}</label>
+    <input type="password" id="${id}" autocomplete="${kind}"></div>`;
+  return `
+    <p class="settings-hint">A passphrase keeps other people who use this computer, and other
+      devices, out of InSight. It cannot stop a harmful program already running as you.</p>
+    ${recovery}
+    <div class="panel">
+      <b>${s.passphrase ? "Change the passphrase" : "Set a passphrase"}</b>
+      ${s.passphrase ? field("pass-current", "Now", "current-password") : ""}
+      ${field("pass-new", "New (10+ characters)", "new-password")}
+      ${field("pass-again", "New, again", "new-password")}
+      <div class="frow"><button class="btn" type="button" data-security="change">Save passphrase</button></div>
+    </div>
+    ${s.passphrase ? `<div class="panel">
+      <b>When InSight opens</b>
+      <p class="settings-hint">${s.ask ? "It asks for the passphrase."
+        : "Opening it from its icon is enough on this computer."}</p>
+      ${field("pass-ask", "Passphrase", "current-password")}
+      <div class="frow"><button class="btn" type="button" data-security="ask">
+        ${s.ask ? "Stop asking on this computer" : "Ask every time"}</button></div>
+    </div>` : ""}
+    <p class="settings-hint" id="security-msg" role="status"></p>`;
+}
+
+async function postSecurity(action){
+  const v = id => (document.getElementById(id) || {}).value || "";
+  const said = msg => { document.getElementById("security-msg").textContent = msg; };
+  if (action === "change" && v("pass-new") !== v("pass-again")) return said("The two new ones differ.");
+  const [url, body] = action === "change"
+    ? ["/api/security/passphrase", {current: v("pass-current"), new: v("pass-new")}]
+    : ["/api/security/ask", {ask: !STATE.security.ask, passphrase: v("pass-ask")}];
+  try {
+    const d = await (await fetch(url, {
+      method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)})).json();
+    if (!d.ok) return said(d.msg || "Could not save.");
+    STATE.recovery = d.recovery || "";
+    await loadSecurity();
+    renderSettings();
+    said(d.msg);
+  } catch(e){ said("Could not save: " + e.message); }
+}
+
+async function lockNow(){
+  await fetch("/api/lock", {method:"POST"});
+  location.replace("/");  // a fresh page: nothing shown before stays in it
+}
+
 function renderSettings(){
   const pane = document.getElementById("settings-pane");
   pane.innerHTML = STATE.settingsPage === "notify" ? notifyPage()
@@ -486,6 +549,7 @@ function renderSettings(){
     : STATE.settingsPage === "storage" ? storagePage()
     : STATE.settingsPage === "ai" ? aiPage()
     : STATE.settingsPage === "sources" ? sourcesPage()
+    : STATE.settingsPage === "security" ? securityPage()
     : themePage();
   document.querySelectorAll("#settings-nav button").forEach(b =>
     b.classList.toggle("active", b.dataset.page === STATE.settingsPage));
@@ -537,6 +601,7 @@ function closeSettings(){
   document.getElementById("settings").classList.add("hidden");
   const opener = STATE.settingsOpener;
   STATE.settingsOpener = null;
+  STATE.recovery = "";
   if (opener && typeof opener.focus === "function") opener.focus();
   else document.getElementById("settings-open").focus();
   // The alarm list shows whether a delivery channel is on, so it may be stale

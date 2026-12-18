@@ -71,6 +71,16 @@ def keychain(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> MemoryKey
     return chain
 
 
+@pytest.fixture(autouse=True)
+def _nobody_signed_in(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> None:
+    from insight import auth
+
+    folder = tmp_path_factory.mktemp("auth")
+    monkeypatch.setattr(auth, "_file", lambda: folder / "auth.json")
+    for name, empty in (("_sessions", {}), ("_tickets", {}), ("_failures", 0), ("_next_try", 0.0)):
+        monkeypatch.setattr(auth, name, empty)
+
+
 @pytest.fixture(scope="session")
 def server_url() -> Iterator[str]:
     """The real server, once for the whole run: it keeps nothing between requests

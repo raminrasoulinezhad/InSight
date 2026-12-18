@@ -124,7 +124,7 @@ def _to_keychain(key: bytes) -> None:
 
 def _key(key_id: bytes) -> bytes:
     if key_id not in _keys:
-        if _wrapped_file().exists():
+        if is_wrapped():
             raise VaultLocked("Open InSight and enter your passphrase to use saved keys.")
         text = _keychain(lambda: keyring.get_password(_SERVICE, key_id.hex()))
         if text is None:
@@ -142,7 +142,7 @@ def _key(key_id: bytes) -> bytes:
 def _own_key() -> bytes:
     """The key of `secrets.enc`, made along with the file the first time."""
     if not _file().exists():
-        if _wrapped_file().exists():
+        if is_wrapped():
             # The wrapped key outlived the file: it may still open other ones.
             return _key(bytes.fromhex(json.loads(files.read_text(_wrapped_file()))["id"]))
         key = secrets.token_bytes(32)
@@ -291,7 +291,7 @@ def keychain_works() -> bool:
 def protect_with(passphrase: str) -> None:
     """Where there is no keychain, keep the key wrapped with the passphrase."""
     with _changing():
-        if not _wrapped_file().exists():
+        if not is_wrapped():
             if keychain_works():
                 return
             if not _file().exists():
@@ -308,7 +308,7 @@ def protect_with(passphrase: str) -> None:
 
 def unlock(passphrase: str) -> None:
     """At sign-in: open a key `protect_with` wrapped. Nothing to do without one."""
-    if not _wrapped_file().exists():
+    if not is_wrapped():
         return
     card = json.loads(files.read_text(_wrapped_file()))
     sealed = bytes.fromhex(card["key"])
@@ -331,7 +331,8 @@ def recovery_key() -> str:
 
 
 def restore(typed: str) -> None:
-    """Put a written-down key back into the keychain."""
+    """Use a written-down key again, and put it back into the keychain. Where the
+    passphrase keeps it, `protect_with` must follow."""
     try:
         raw = base64.b32decode("".join(typed.upper().replace("-", " ").split()))
     except ValueError:
@@ -342,8 +343,23 @@ def restore(typed: str) -> None:
     with _changing():
         if _file().exists() and _key_id(_file().read_bytes()) != _id_of(key):
             raise UserError("That recovery key belongs to other saved passwords, not these.")
-        _to_keychain(key)
+        if not is_wrapped():
+            _to_keychain(key)
         _keys[_id_of(key)] = key
         if not _file().exists():
             _start_with(key)
-        _wrapped_file().unlink(missing_ok=True)
+
+
+def is_wrapped() -> bool:
+    """Whether the key is kept with the passphrase, for want of a keychain."""
+    return _wrapped_file().exists()
+
+
+def move_old_secrets() -> bool:
+    """Encrypt what version 0.4 kept in plain text. True if there was any.
+
+    Left where it is, and still used, when this raises VaultLocked.
+    """
+    from . import ai, notify  # they keep their secrets here
+
+    return notify.move_password_out(paths.notify_file()) | ai.move_keys_out()

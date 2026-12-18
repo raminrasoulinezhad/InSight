@@ -16,6 +16,7 @@
     <span class="meta" id="datameta">loading…</span>
     <button id="refresh" class="refresh-btn" title="Fetch everything in one go: SEDI (Canada's official insider filings) for your Canadian companies, SEC EDGAR (the US official record) for your US companies, then SEDI and EDGAR again for every insider you follow (🔔), across all the companies they trade, so you can see which ones to add. Anything fetched in the last hour is reused, so pressing again only retries what failed, and a trade both sources report is shown once. SEDI runs a minimized browser that pops up if a CAPTCHA needs solving.">↻ Fetch all</button>
     <span class="meta" id="refreshmsg"></span>
+    <button id="lock" class="refresh-btn hidden" title="Lock now: every InSight window asks for the passphrase">🔒</button>
     <button id="settings-open" class="refresh-btn settings-cog"
       title="Settings — theme and notifications">⚙</button>
   </div>
@@ -116,6 +117,7 @@
         <button data-page="theme" class="active">Appearance</button>
         <button data-page="notify">Notifications</button>
         <button data-page="startup">Startup</button>
+        <button data-page="security">Security</button>
         <button data-page="storage">Storage</button>
         <button data-page="sources">Data sources</button>
         <button data-page="ai">AI</button>

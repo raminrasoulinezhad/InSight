@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from insight import jobs, paths, refresh
+from insight import auth, jobs, paths, refresh
 
 playwright_api = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
 
@@ -106,7 +106,7 @@ def served(server_url: str, tmp_path: Path, monkeypatch) -> Iterator[str]:
         aggregate._records_cache.clear()
         aggregate._view_cache.clear()
 
-    yield server_url
+    yield f"{server_url}?ticket={auth.new_ticket()}"
 
 
 def _until(page, expression: str) -> None:
@@ -645,3 +645,43 @@ def test_hostile_names_and_notes_run_nothing_on_any_tab(
     clean("company search")
     assert p.evaluate("window.pwned") is None
     ctx.close()
+
+
+def test_passphrase_lock_and_sign_in(page) -> None:
+    page.click("#settings-open")
+    page.click("#settings-nav [data-page='security']")
+    page.fill("#pass-new", "correct horse battery")
+    page.fill("#pass-again", "correct horse typo")
+    page.click("[data-security='change']")
+    assert "differ" in page.inner_text("#security-msg")
+    page.fill("#pass-again", "correct horse battery")
+    page.click("[data-security='change']")
+    page.wait_for_selector("text=Write down your recovery key")
+    page.click("#settings-close")
+    page.click("#settings-open")
+    assert page.locator("text=Write down your recovery key").count() == 0
+    page.click("#settings-close")
+
+    page.click("#lock")
+    page.wait_for_selector("#passphrase")
+    assert "ABC Corp" not in page.content()
+    page.fill("#passphrase", "wrong one")
+    page.press("#passphrase", "Enter")
+    page.wait_for_selector("text=not the passphrase")
+    auth._next_try = 0.0
+    page.fill("#passphrase", "correct horse battery")
+    page.press("#passphrase", "Enter")
+    page.wait_for_selector(".company")
+
+
+def test_a_window_whose_session_ended_signs_in_again_but_keeps_typed_text(page) -> None:
+    page.locator(".note-btn").first.click()
+    page.wait_for_selector("textarea")
+    auth.end_sessions()
+    page.keyboard.type("half a thought")
+    page.evaluate("getJson('/api/security').catch(() => {})")
+    page.wait_for_selector("text=Copy what you typed")
+    assert "half a thought" in page.input_value("textarea")
+    page.keyboard.press("Escape")
+    page.evaluate("getJson('/api/security').catch(() => {})")
+    page.wait_for_selector("text=Open InSight from its icon")

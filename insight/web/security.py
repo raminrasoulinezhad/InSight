@@ -11,15 +11,29 @@ from __future__ import annotations
 import urllib.parse
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .. import auth
+from .access import COOKIE
 from .replies import reply
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # The largest real body is a company's note.
 MAX_BODY = 1_000_000
+
+_READS = frozenset({"GET", "HEAD"})
+
+# What a browser without a session may ask for. Everything else needs one, so a
+# new route is closed until it is named here.
+_OPEN = frozenset(
+    {
+        "/", "/index.html", "/icon.png", "/favicon.ico", "/favicon.png",
+        "/api/ping", "/api/login", "/api/ticket",
+    }
+)  # fmt: skip
 
 # Only the app's own files run. Styles may be inline, because bar widths are;
 # scripts may not, so text that slips into the page as HTML still runs nothing.
@@ -50,9 +64,8 @@ _HEADERS = {
 class Guard:
     """Wraps the whole app, so a new route is covered without doing anything."""
 
-    def __init__(self, app: ASGIApp, bound: str) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self._app = app
-        self._bound = bound
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -72,8 +85,10 @@ class Guard:
         headers = Headers(scope=scope)
         refusal: Response | None = None
         body: bytes | None = b""
-        if self._foreign(headers):
+        if _foreign(headers) or (scope["method"] not in _READS and _unmarked(headers)):
             refusal = PlainTextResponse("forbidden", 403)
+        elif not _open_to_all(scope["path"]) and not _signed_in(scope):
+            refusal = reply(401, ok=False, msg="Sign in first.")
         else:
             body = await _read(headers, receive)
             if body is None:
@@ -98,22 +113,35 @@ class Guard:
             if not started:
                 raise
 
-    def _foreign(self, headers: Headers) -> bool:
-        """Whether another website made this request through the browser.
 
-        Any page can POST to 127.0.0.1, so without this a site could point the
-        alerts at its own ntfy topic or move the records folder. The Host check
-        stops DNS rebinding (a site's name pointed at this machine) reading data.
-        """
-        host_header = headers.get("host") or ""
-        try:
-            host = urllib.parse.urlsplit("//" + host_header).hostname or ""
-        except ValueError:
-            return True
-        origin = headers.get("origin")
-        return (host not in _LOCAL_HOSTS and host != self._bound) or (
-            origin is not None and origin.partition("://")[2] != host_header
-        )
+def _foreign(headers: Headers) -> bool:
+    """Whether another website made this request through the browser.
+
+    Any page can POST to 127.0.0.1, so without this a site could point the
+    alerts at its own ntfy topic or move the records folder. The Host check
+    stops DNS rebinding (a site's name pointed at this machine) reading data.
+    """
+    host_header = headers.get("host") or ""
+    try:
+        host = urllib.parse.urlsplit("//" + host_header).hostname or ""
+    except ValueError:
+        return True
+    origin = headers.get("origin")
+    return host not in _LOCAL_HOSTS or (origin is not None and origin != f"http://{host_header}")
+
+
+def _unmarked(headers: Headers) -> bool:
+    """A change that does not say where it came from. A browser always sends
+    Origin with one; a script says X-InSight, which another site cannot."""
+    return headers.get("origin") is None and headers.get("x-insight") != "1"
+
+
+def _open_to_all(path: str) -> bool:
+    return path in _OPEN or path.startswith(("/css/", "/js/"))
+
+
+def _signed_in(scope: Scope) -> bool:
+    return auth.valid(Request(scope).cookies.get(COOKIE, ""))
 
 
 async def _read(headers: Headers, receive: Receive) -> bytes | None:

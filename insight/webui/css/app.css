@@ -450,3 +450,9 @@ footer { flex:0 0 auto; padding:8px 20px; border-top:1px solid var(--line);
 .swatch .sw-body { height:26px; display:flex; align-items:center; gap:5px; padding:0 6px; }
 .swatch .dot { width:9px; height:9px; border-radius:50%; }
 .swatch .rule { height:4px; border-radius:2px; flex:1 1 auto; }
+/* sign-in page */
+.signin main { flex:0 0 auto; margin:auto; width:300px; text-align:center; }
+.signin form { display:flex; flex-direction:column; gap:10px; text-align:left; }
+.signin form.hidden { display:none; }
+.signin input { font:inherit; padding:8px 10px; border-radius:8px;
+  border:1px solid var(--line); background:var(--panel); color:var(--text); }
