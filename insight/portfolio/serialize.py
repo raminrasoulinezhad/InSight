@@ -1,0 +1,93 @@
+# Copyright (c) 2026 Seyedramin Rasoulinezhad
+# SPDX-License-Identifier: Apache-2.0
+# Licensed under the Apache License, Version 2.0. You may obtain a copy at
+# http://www.apache.org/licenses/LICENSE-2.0. Provided "AS IS", WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+"""The portfolio as the page gets it: text to show, already sorted and searched.
+
+Private mode is kept here, not in the page: what it hides is never sent.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from moneytor.domain import AssetClass
+from moneytor.formatting import format_asset_class, format_quantity, format_sector
+from moneytor.presentation import search, sorting, tax_view
+from moneytor.presentation.viewmodels import DashboardViewModel, HoldingRow, KpiModel
+
+from .service import Portfolio
+
+# Held as one piece, so its "price" is what the owner has in it.
+_PRICE_IS_AMOUNT = frozenset({AssetClass.GIC.value, AssetClass.FIXED_INCOME.value})
+
+
+def _row(rank: int, row: HoldingRow, private: bool) -> dict[str, Any]:
+    hide_price = private and row.asset_class in _PRICE_IS_AMOUNT
+    return {
+        "rank": rank,
+        "symbol": row.symbol,
+        "listings": row.listings,
+        "name": row.name,
+        "sector": {"name": row.sector, "text": format_sector(row.sector)},
+        "asset_class": format_asset_class(row.asset_class),
+        "quantity": None if private else format_quantity(row.quantity, places=4),
+        "value": None if private else {"amount": str(row.value.amount), "text": row.value.format()},
+        "allocation": {"fraction": str(row.allocation), "text": row.allocation_pct},
+        "high_52w_gap": row.high_52w_text,
+        "price": None if hide_price else row.unit_price_text,
+        "avg_cost": None
+        if hide_price
+        else {"text": row.avg_cost_text, "partial": row.avg_cost_partial},
+        "accounts": [
+            {"bucket": bucket.value, "fraction": str(share)} for bucket, share in row.account_mix
+        ],
+        "tax_fit": {
+            "text": tax_view.cell_text(row.tax_fit),
+            "detail": tax_view.detail(row.tax_fit, row.value, private=private),
+        },
+        "chart_url": row.chart_url,
+    }
+
+
+def _card(card: KpiModel, private: bool) -> dict[str, Any]:
+    return {
+        "title": card.title,
+        "value": None if private and card.sensitive else card.value,
+        "subtitle": card.subtitle,
+    }
+
+
+def dashboard(
+    model: DashboardViewModel,
+    portfolio: Portfolio,
+    *,
+    private: bool,
+    query: str,
+    column: str,
+    descending: bool,
+) -> dict[str, Any]:
+    # Ranked before the search, so a row keeps its place in the whole portfolio.
+    ranked = enumerate(sorting.ordered(model.rows, column, descending=descending), 1)
+    return {
+        "private": private,
+        "kpis": [_card(card, private) for card in model.kpis],
+        "rows": [_row(n, row, private) for n, row in ranked if search.matches(row, query)],
+        "people": [
+            {
+                "id": person.id,
+                "name": person.name,
+                "accounts": [{"id": a.id, "label": a.label} for a in person.accounts],
+            }
+            for person in model.sidebar.people
+        ],
+        "freshness": {
+            "as_of": portfolio.as_of,
+            "saved": portfolio.saved,
+            "demo": portfolio.demo,
+            "usd_cad": str(portfolio.usd_cad),
+            "guessed_rate": portfolio.guessed_rate,
+        },
+    }

@@ -152,8 +152,16 @@ reload, Python edits need an app restart.
   `app`, `notify`) is relaxed via per-module overrides. Keep new pure logic strict.
 - **`moneytor/` is a separate, stricter package:** all of it is mypy --strict and stays
   at 99% coverage (CI checks it on its own). Money is `Decimal`, never `float`. It must
-  not import `insight`, and takes every path and the encryption from its caller. Nothing
-  in the app uses it yet.
+  not import `insight`, and takes every path and the encryption from its caller.
+- **The portfolio (`insight/portfolio/`) has its own rules.** Logins, tokens and choices
+  are in the vault and the last balances in `portfolio/snapshot.enc`, all in the per-OS
+  folder, never the records folder (it may be synced). Passwords and tokens can be written
+  through the API, never read back. In private mode the *server* leaves amounts, share
+  counts and income ranges out (`serialize.py`); a new field that shows money must do the
+  same, and `test_private_mode_never_sends_an_amount` must cover it. Invented demo data is
+  never saved and never shown beside a real login. Questrade's token works once: a new
+  one must be saved before anything else can go wrong, so closing waits for it. No test
+  may reach a broker. There is no tab for it yet, only `/api/portfolio`.
 - **License:** Apache-2.0. Every `.py`/`.sh` gets the SPDX header from
   `.license-header.txt` (inserted by pre-commit) — don't hand-edit. The `.mjs` UI
   tests carry the same header with `//` comments, applied by hand since the hook
@@ -327,7 +335,7 @@ insight-scrape ──> batch.scrape_many ──> sedi.SediScraper / edgar.EdgarS
 insight/
   app.py          the `insight` command: arguments, one instance, window or browser
   web/            the HTTP API, one route file per topic (companies, insiders, fetching,
-                  interviews, alarms, stakes, settings, pages) + security.py, server.py
+                  interviews, alarms, stakes, settings, portfolio, pages) + security.py, server.py
   refresh.py      what Fetch all and Find companies do, in a background thread
   jobs.py         the one browser-fetch slot and its progress
   interview_jobs.py  the interview queue; filing bullets into notes
@@ -353,6 +361,9 @@ insight/
   interviews.py   YouTube transcript -> per-company bullets, matched to the watchlist
   auth.py         who gets in: sessions, launcher tickets, the passphrase
   vault.py        passwords and keys, encrypted; the key is in the OS keychain
+  portfolio/      the family's portfolio over `moneytor`: logins.py (in the vault),
+                  service.py (its data, refresh and sign-in code), serialize.py (what the
+                  page gets), import_old.py (`insight --import-moneytor FOLDER`)
   ai.py           which LLM keys are on; keys typed in Settings go in the vault
   claude_code.py  the user's `claude` CLI as an interview engine (passes or one agent run)
   llm.py          routes one LLM call across the keys Settings (or .env) has turned on
@@ -366,7 +377,7 @@ moneytor/         the portfolio engine; imports nothing of `insight` (a test che
                   where tokens are kept (`TokenStore`)
   service.py      log in and fetch everyone's accounts; the demo portfolio
   persistence/    last portfolio (encrypted by the functions the app passes in), choices
-  presentation/   rows, donut slices, search and tax text for the page
+  presentation/   rows, donut slices, sorting, search and tax text for the page
   reporting/      the portfolio as Markdown or PDF
   config/         reads an old MoneyTor `.env`, for importing it once
 tests/            pytest + tests/webui/ (Node) + test_e2e_browser.py (Playwright)

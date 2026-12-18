@@ -30,8 +30,10 @@ import getpass
 import sys
 import threading
 import webbrowser
+from pathlib import Path
 
 from . import __version__, auth, errors, files, instance, paths, storage, vault, window
+from .portfolio import import_old, service
 from .web.server import Server
 
 
@@ -72,6 +74,26 @@ def _recover(new_passphrase: bool) -> int:
     return 0
 
 
+def _import_moneytor(folder: Path) -> int:
+    """In a terminal, with InSight closed: a refresh in it could use a token meanwhile."""
+    try:
+        old = import_old.read(folder.expanduser().resolve())
+        print("Found in MoneyTor: " + ", ".join(old.summary()) + ".")
+        print(
+            "This copies what InSight does not have yet into its encrypted store. MoneyTor's\n"
+            "files stay as they are. Afterwards refresh only in InSight: a Questrade token\n"
+            "works once, so the first refresh here ends MoneyTor's."
+        )
+        if input("Is MoneyTor closed, and shall I copy them? Type yes: ").strip().lower() != "yes":
+            print("Nothing was copied.")
+            return 1
+        print(f"Done. People added: {import_old.bring_in(old)}.")
+    except errors.UserError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="InSight insider-transaction app.")
     ap.add_argument(
@@ -96,6 +118,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="enter the recovery key when this computer's keychain has lost its copy, then exit",
     )
+    ap.add_argument(
+        "--import-moneytor",
+        type=Path,
+        metavar="FOLDER",
+        help="copy the logins and balances of the MoneyTor in FOLDER, then exit",
+    )
     args = ap.parse_args(argv)
     if args.reset_passphrase or args.recovery_key:
         return _recover(args.reset_passphrase)
@@ -109,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.import_moneytor:
+        if isinstance(claimed, instance.Running):
+            print("Close InSight first, then run this again.", file=sys.stderr)
+            return 1
+        return _import_moneytor(args.import_moneytor)
     if isinstance(claimed, instance.Running):
         return _open_running(claimed, args)
     try:
@@ -191,6 +224,7 @@ def _serve(args: argparse.Namespace) -> int:
     # own server, rather than opening a window on this one.
     instance.withdraw()
     server.stop()
+    service.live.stop()
     if chrome:
         # The browser has exited, so its caches are safe to drop. Doing it here
         # keeps the profile self-managing: nobody has to discover a cleanup

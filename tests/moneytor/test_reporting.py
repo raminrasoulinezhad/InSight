@@ -161,3 +161,9 @@ def test_pdf_handles_non_latin1_names_without_crashing() -> None:
     pdf = render_pdf(report)
     assert pdf.startswith(b"%PDF")
     assert pdf.rstrip().endswith(b"%%EOF")
+
+
+def test_a_name_outside_the_pdf_fonts_letters_does_not_stop_the_report() -> None:
+    people = (Person(id="a", name="\u0622\u0644\u06a9\u0633", accounts=load_accounts(FIXTURE)),)
+    report = build_report(build_snapshot(people, CAD, PROVIDER), PROVIDER)
+    assert render_pdf(report).startswith(b"%PDF")

@@ -18,6 +18,8 @@ import keyring
 import pytest
 from keyring.backend import KeyringBackend
 
+from moneytor.fx import SnapshotFxProvider
+
 # The user's folders point at a throwaway one before any test imports insight: a
 # test that forgets to isolate itself must never reach the real records, the
 # per-OS folder or the storage pointer. Linux and Windows; on macOS the folders
@@ -70,6 +72,24 @@ def keychain(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> MemoryKey
     chain = MemoryKeychain()
     keyring.set_keyring(chain)
     return chain
+
+
+@pytest.fixture(autouse=True)
+def portfolio_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> Path:
+    """Every test starts with the invented portfolio and no exchange rate to fetch."""
+    from insight.portfolio import service
+    from moneytor.fx import FxError
+
+    def offline() -> None:
+        raise FxError("no network in tests")
+
+    folder = tmp_path_factory.mktemp("portfolio")
+    monkeypatch.setattr(service, "folder", lambda: folder)
+    monkeypatch.setattr(service, "live", service.Service())
+    monkeypatch.setattr(
+        service, "SnapshotFxProvider", lambda rate: SnapshotFxProvider(rate, offline)
+    )
+    return folder
 
 
 @pytest.fixture(autouse=True)

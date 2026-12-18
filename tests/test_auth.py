@@ -54,7 +54,7 @@ class Browser:
             self.cookies[name] = value
         conn.close()
         is_json = "json" in (answer.getheader("content-type") or "")
-        said = json.loads(raw) if is_json else raw.decode()
+        said = json.loads(raw) if is_json else raw.decode(errors="replace")
         kept = said.get("key") if is_json else re.search(r'data-key="([^"]+)"', said)
         if kept:
             self.key = kept if isinstance(kept, str) else kept[1]

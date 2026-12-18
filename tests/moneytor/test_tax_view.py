@@ -26,6 +26,10 @@ def _fit(kind, income, account=AccountKind.REGULAR, bracket=MID, gic_rate=None, 
     return evaluate(kind, income, (Placement(person, account, VALUE, bracket),), gic_rate)
 
 
+def _detail(fit, value, *, private):
+    return "\n".join(tax_view.detail(fit, value, private=private))
+
+
 def test_cell_shows_kind_and_priority() -> None:
     fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")))
     assert tax_view.cell_text(fit) == "Cdn dividend · High"
@@ -39,14 +43,14 @@ def test_us_dividend_cell_points_at_the_rrsp() -> None:
 def test_without_a_bracket_the_cell_shows_only_the_kind() -> None:
     fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")), bracket=None)
     assert tax_view.cell_text(fit) == "Cdn dividend"
-    assert "Settings → Taxes" in tax_view.tooltip_html(fit, VALUE, private=False)
+    assert "Settings → Taxes" in _detail(fit, VALUE, private=False)
 
 
 def test_gic_cell_shows_the_dividend_that_beats_it_in_its_account() -> None:
     fit = _fit(TaxKind.GIC, Income(interest=Decimal("0.03")), gic_rate=Decimal("0.03"))
     assert tax_view.cell_text(fit) == "GIC · Cdn div > 2.28%"
-    tip = tax_view.tooltip_html(fit, VALUE, private=False)
-    assert "Alex's Margin &amp; Cash: Canadian 2.28% · US 3.00%" in tip
+    tip = _detail(fit, VALUE, private=False)
+    assert "Alex's Margin & Cash: Canadian 2.28% · US 3.00%" in tip
 
 
 def test_gic_in_a_tfsa_needs_a_higher_us_dividend() -> None:
@@ -57,7 +61,7 @@ def test_gic_in_a_tfsa_needs_a_higher_us_dividend() -> None:
         gic_rate=Decimal("0.03"),
     )
     assert tax_view.cell_text(fit) == "GIC · Cdn div > 3.00%"
-    assert "Canadian 3.00% · US 3.53%" in tax_view.tooltip_html(fit, VALUE, private=False)
+    assert "Canadian 3.00% · US 3.53%" in _detail(fit, VALUE, private=False)
 
 
 def test_gic_without_a_bracket_or_rate() -> None:
@@ -66,15 +70,15 @@ def test_gic_without_a_bracket_or_rate() -> None:
     )
     assert tax_view.cell_text(no_bracket) == "GIC"
     no_rate = _fit(TaxKind.GIC, Income(), gic_rate=None)
-    assert "couldn't be read" in tax_view.tooltip_html(no_rate, VALUE, private=False)
+    assert "couldn't be read" in _detail(no_rate, VALUE, private=False)
 
 
 def test_tooltip_explains_the_numbers() -> None:
     fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")))
-    tip = tax_view.tooltip_html(fit, VALUE, private=False)
+    tip = _detail(fit, VALUE, private=False)
     assert "yield 4.00%" in tip
     assert "Alex's income ($117,045" in tip
-    assert "Margin &amp; Cash: 1.02% of value (≈ $101.52 CAD)" in tip
+    assert "Margin & Cash: 1.02% of value (≈ $101.52 CAD)" in tip
     assert "TFSA / FHSA: none" in tip
     assert "High priority" in tip
     assert "Capital gains" in tip
@@ -82,20 +86,23 @@ def test_tooltip_explains_the_numbers() -> None:
 
 def test_private_mode_keeps_rates_but_drops_dollars() -> None:
     fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")))
-    tip = tax_view.tooltip_html(fit, VALUE, private=True)
+    tip = _detail(fit, VALUE, private=True)
     assert "1.02% of value" in tip
-    assert "$" not in tip.replace("$117,045", "").replace("$150,000", "")
+    assert "$" not in tip, "nor the income range the person chose"
 
 
 def test_low_bracket_canadian_dividends_say_so() -> None:
     lowest = ONTARIO_2026.brackets[0]
     fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")), bracket=lowest)
-    assert "Cheaper outside registered accounts" in tax_view.tooltip_html(fit, VALUE, private=False)
+    assert "Cheaper outside registered accounts" in _detail(fit, VALUE, private=False)
 
 
-def test_names_are_escaped() -> None:
-    fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")), person="<b>x</b>")
-    assert "&lt;b&gt;x&lt;/b&gt;" in tax_view.tooltip_html(fit, VALUE, private=False)
+def test_it_is_plain_text() -> None:
+    fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")), person="A & B")
+    text = _detail(fit, VALUE, private=False)
+    assert "A & B's income" in text
+    assert "<" not in text and "&nbsp;" not in text
+    assert tax_view.detail(None, VALUE, private=False) == []
 
 
 def test_sort_key_puts_the_most_worth_sheltering_first() -> None:
@@ -108,12 +115,10 @@ def test_sort_key_puts_the_most_worth_sheltering_first() -> None:
 
 
 def test_unknown_and_cash_explain_themselves() -> None:
-    assert "didn't report a dividend yield" in tax_view.tooltip_html(
+    assert "didn't report a dividend yield" in _detail(
         _fit(TaxKind.UNKNOWN, Income()), VALUE, private=False
     )
-    assert "cash balances" in tax_view.tooltip_html(
-        _fit(TaxKind.CASH, Income()), VALUE, private=False
-    )
+    assert "cash balances" in _detail(_fit(TaxKind.CASH, Income()), VALUE, private=False)
     assert tax_view.cell_text(None) == "—"
 
 
@@ -121,5 +126,5 @@ def test_trust_tooltip_warns_about_return_of_capital() -> None:
     from moneytor.tax.fit import TaxFit
 
     fit = TaxFit(kind=TaxKind.TRUST, income=Income())
-    text = tax_view.tooltip_html(fit, Money.of("100", Currency.CAD), private=False)
+    text = _detail(fit, Money.of("100", Currency.CAD), private=False)
     assert "return of capital" in text
