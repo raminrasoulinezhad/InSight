@@ -44,7 +44,9 @@ test("cash, an unknown cost and a partial one keep their marks", () => {
   assert.match(cash, /<b>CASH:CAD<\/b>/);
   assert.doesNotMatch(cash, /data-chart|pf-gain/);
   assert.match(pfRow(holding({ avg_cost: { text: "—", partial: false }, gain: null })), /c-cost t-num">—/);
-  assert.match(pfRow(holding({ avg_cost: { text: "$9.00 CAD *", partial: true } })), /\$9\.00 CAD \*/);
+  assert.match(pfRow(holding({ avg_cost: { text: "$9.00 CAD *", partial: true } })), /title="Some of it has no cost[^>]*>\$9\.00 CAD \*/);
+  assert.match(pfRow(holding({ sector: { name: "Information Technology", text: "Info Tech" } })), /title="Information Technology">Info Tech/);
+  assert.match(pfTable([], "value", true), /title="How far the price is below[^>]*><button data-sort="gap"/);
 });
 
 test("a loss keeps its sign and says so without colour", () => {

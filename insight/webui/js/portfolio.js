@@ -14,11 +14,15 @@ const PF = { data:null, slices:[], modes:["Holdings", "Accounts"], modeNames:[],
              q:"", sort:"value", desc:true, asked:0,
              job:{}, timer:null, otp:"", answered:"", settings:null };
 
-// [what the server sorts by, heading, a number]
+// [what the server sorts by, heading, a number, what a short heading means]
 const PF_COLUMNS = [["", "#", true], ["symbol", "Symbol"], ["name", "Name"], ["sector", "Sector"],
   ["class", "Class"], ["quantity", "Quantity", true], ["value", "Value", true],
-  ["allocation", "Allocation", true], ["gap", "52w gap", true], ["price", "Price", true],
-  ["cost", "Avg cost", true], ["accounts", "Accounts"], ["tax", "Tax fit"]];
+  ["allocation", "Allocation", true, "Share of the ticked accounts together"],
+  ["gap", "52w gap", true, "How far the price is below its highest of the last 52 weeks"],
+  ["price", "Price", true, "Of one unit, in its own currency"],
+  ["cost", "Avg cost", true, "Average paid for one unit, and the change since"],
+  ["accounts", "Accounts", false, "Which accounts hold it"],
+  ["tax", "Tax fit", false, "How its income is taxed, and how much a tax-sheltered account helps"]];
 const PF_GROUPS = ["TFSA", "RRSP", "FHSA", "Margin & Cash", "Other"];
 const PF_HIDDEN = `<span class="pf-hidden" title="Numbers are hidden">•••</span>`;
 const pfShown = text => text == null ? PF_HIDDEN : esc(text);
@@ -80,9 +84,11 @@ function pfRow(r){
     pfChartSymbol(r.chart_url)
       ? `<button class="pf-symbol" data-chart="${esc(r.chart_url)}" title="Price chart">${symbol}</button>`
       : `<b>${symbol}</b>`,
-    esc(r.name || "—"), esc(r.sector.text), esc(r.asset_class), pfShown(r.quantity),
+    esc(r.name || "—"), `<span title="${esc(r.sector.name)}">${esc(r.sector.text)}</span>`, esc(r.asset_class), pfShown(r.quantity),
     pfShown(r.value && r.value.text), esc(r.allocation.text), esc(r.high_52w_gap), pfShown(r.price),
-    pfShown(r.avg_cost && r.avg_cost.text) + (r.gain ? ` <span class="pf-gain ${
+    (r.avg_cost && r.avg_cost.partial
+      ? `<span title="Some of it has no cost on record, so this covers only the rest">${esc(r.avg_cost.text)}</span>`
+      : pfShown(r.avg_cost && r.avg_cost.text)) + (r.gain ? ` <span class="pf-gain ${
       r.gain.startsWith("-") ? "down" : "up"}" title="Change from what was paid">${esc(r.gain)}</span>` : ""),
     mix.length ? `${pfPie(mix, said)} <small>${esc(r.accounts[0].bucket)}${mix.length > 1 ? " +" + (mix.length - 1) : ""}</small>` : "—",
     `<button class="pf-tax" data-tip="${esc(r.tax_fit.detail.join("\n"))}" aria-haspopup="dialog">${esc(r.tax_fit.text)}</button>`,
@@ -92,10 +98,10 @@ function pfRow(r){
 }
 
 function pfTable(rows, sort, desc){
-  const head = PF_COLUMNS.map(([key, name, number]) => {
+  const head = PF_COLUMNS.map(([key, name, number, means]) => {
     const on = key && key === sort;
     const label = key ? `<button data-sort="${key}">${name}<span aria-hidden="true">${on ? (desc ? " ↓" : " ↑") : ""}</span></button>` : name;
-    return `<th scope="col"${number ? ` class="t-num"` : ""}${on ? ` aria-sort="${desc ? "descending" : "ascending"}"` : ""}>${label}</th>`;
+    return `<th scope="col"${means ? ` title="${means}"` : ""}${number ? ` class="t-num"` : ""}${on ? ` aria-sort="${desc ? "descending" : "ascending"}"` : ""}>${label}</th>`;
   }).join("");
   return `<table class="txn-table pf-table"><thead><tr>${head}</tr></thead><tbody>${rows.map(pfRow).join("")}</tbody></table>`;
 }
