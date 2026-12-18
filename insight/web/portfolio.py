@@ -185,7 +185,9 @@ def import_moneytor(body: Import) -> JSONResponse:
         if not folder.is_absolute():
             raise errors.UserError("Give the folder's full path.")
         old = import_old.read(folder.resolve())
-    except (OSError, RuntimeError) as exc:
+    except errors.UserError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
         raise errors.UserError("That folder cannot be opened.") from exc
     if not body.go:
         return reply(ok=True, found=old.summary())

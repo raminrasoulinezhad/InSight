@@ -611,14 +611,42 @@ def test_portfolio_hides_every_amount_and_shows_them_again(page) -> None:
     _open_portfolio(page)
     assert "$3,100.00" in page.inner_html("#pf")
     page.click("#pf-private")
-    _until(page, "document.getElementById('pf-private').textContent === 'Show numbers'")
+    _until(page, "document.getElementById('pf-private')?.textContent === 'Show numbers'")
     # A market price is public. What is held, and what was paid for a GIC, is not.
     for amount in ("9,501.52", "3,100.00", "2,000.00", "133.67", "1,500"):
         assert amount not in page.content(), amount
     assert "32.6%" in page.inner_text("#pf")
     assert page.is_disabled("[data-report='pdf']")
     page.click("#pf-private")
-    _until(page, "document.getElementById('pf').textContent.includes('$3,100.00')")
+    _until(page, "document.getElementById('pf')?.textContent.includes('$3,100.00')")
+
+
+def test_hiding_numbers_empties_every_window_even_when_the_reload_fails(page) -> None:
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.wait_for_selector(".company")
+    for window in (page, other):
+        _open_portfolio(window)
+        assert "$3,100.00" in window.inner_text("#feed")
+        window.route("**/api/portfolio?*", lambda r: r.fulfill(status=500, json={"ok": False}))
+    page.click("#pf-private")
+    for window in (page, other):
+        _until(window, "!document.getElementById('feed').textContent.includes('$')")
+    other.close()
+
+
+def test_charts_on_their_way_survive_a_search(page) -> None:
+    """Both were answered, in the order that used to lose the charts."""
+    _open_portfolio(page)
+    late: list[object] = []
+    page.route("**/api/portfolio/slices?*", lambda r: late.append(r))
+    page.uncheck("[data-account='ws-margin-casey']")
+    _until(page, "PF.asked.charts === 2")
+    page.fill("#pf-q", "vfv")
+    _until(page, "document.querySelectorAll('.pf-table tbody tr').length === 1")
+    for route in late:
+        route.continue_()
+    _until(page, "!document.querySelector('#pf-donut-1').textContent.includes('Margin')")
 
 
 def test_portfolio_chart_and_report(page) -> None:
@@ -691,8 +719,12 @@ def test_a_login_that_wants_a_code_asks_on_any_tab(page) -> None:
     now = {"running": True, "finished": False, "ok": False, "done": 1, "total": 3,
            "label": "Pat", "error": "", "needs_otp": ask}  # fmt: skip
     sent: list[object] = []
+    refused: list[str] = []
 
     def answer(route) -> None:
+        if refused:
+            route.fulfill(status=400, json={"ok": False, "msg": refused.pop()})
+            return
         sent.append(route.request.post_data_json)
         now.update(running=False, finished=True, ok=True, needs_otp=None)
         route.fulfill(json={"ok": True})
@@ -705,6 +737,10 @@ def test_a_login_that_wants_a_code_asks_on_any_tab(page) -> None:
     page.keyboard.type("123")
     page.wait_for_timeout(1300)  # a poll passes and leaves what is being typed
     page.keyboard.type("456")
+    refused.append("Digits only.")
+    page.keyboard.press("Enter")
+    _until(page, "document.getElementById('pf-otp-msg').textContent === 'Digits only.'")
+    assert page.input_value("#pf-otp-code") == "123456", "a refused code can be corrected"
     page.keyboard.press("Enter")
     page.wait_for_selector("#pf-otp", state="hidden")
     assert sent == [{"id": "q1", "code": "123456"}]

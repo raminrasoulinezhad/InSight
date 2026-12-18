@@ -78,6 +78,7 @@ test("the chart address becomes a TradingView symbol, and nothing else does", ()
   assert.equal(pfChartSymbol("https://stockanalysis.com/chart/ABC/"), "ABC");
   assert.equal(pfChartSymbol("https://example.com/chart/ABC/"), "");
   assert.equal(pfChartSymbol(null), "");
+  assert.equal(pfChartSymbol("https://stockanalysis.com/chart/TSX:A%/"), "", "not an address");
 });
 
 test("donut parts start where the one before ended, with a gap between", () => {

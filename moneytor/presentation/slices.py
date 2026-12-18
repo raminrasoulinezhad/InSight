@@ -157,12 +157,15 @@ def _listing_market(row: HoldingRow) -> str:
 
 
 def gain(row: HoldingRow) -> Decimal | None:
-    """The change from what was paid, as a part of it. None when the cost is unknown."""
-    cost_price = row.avg_cost_display
-    if cost_price is None or row.quantity == 0:
+    """The change from what was paid, as a part of it. None when the cost is unknown.
+
+    In the holding's own currency: the converted prices are rounded to the cent, which
+    for a cheap holding is a large part of them.
+    """
+    price, cost = row.unit_price_native, row.avg_cost_native
+    if price is None or cost is None or cost.amount <= 0 or price.currency != cost.currency:
         return None
-    cost = cost_price.amount * row.quantity
-    return (row.value.amount - cost) / cost if cost > 0 else None
+    return (price.amount - cost.amount) / cost.amount
 
 
 def _gain_or_loss(row: HoldingRow) -> str:

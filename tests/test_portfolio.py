@@ -781,7 +781,7 @@ def test_a_row_says_its_gain_with_a_sign(page: Browser, brokers) -> None:
 
 
 def test_the_page_can_bring_in_moneytor(page: Browser, old: Path, tmp_path: Path) -> None:
-    for folder in ("moneytor", str(tmp_path / "none"), "~nobody-here/x"):
+    for folder in ("moneytor", str(tmp_path / "none"), "~nobody-here/x", "/a\0b"):
         assert post(page, "/import", folder=folder)[0] == 400, folder
     status, said = post(page, "/import", folder=str(old))
     assert status == 200 and said["found"][0] == "2 people"

@@ -11,7 +11,7 @@
 // What is chosen on the tab. It stays while another tab is open.
 const PF = { data:null, slices:[], modes:["Holdings", "Accounts"], modeNames:[],
              ticked:null,   // account ids, or null for all of them
-             q:"", sort:"value", desc:true, asked:0,
+             q:"", sort:"value", desc:true, asked:{rows:0, charts:0},
              job:{}, timer:null, otp:"", answered:"", settings:null };
 
 // [what the server sorts by, heading, a number, what a short heading means]
@@ -71,7 +71,7 @@ function pfDonut(which, mode, names, slices){
 // exchange in it, and TradingView finds those by ticker.
 function pfChartSymbol(url){
   const m = /^https:\/\/stockanalysis\.com\/chart\/([^/?#]+)\/$/.exec(url || "");
-  return m ? decodeURIComponent(m[1]) : "";
+  try { return m ? decodeURIComponent(m[1]) : ""; } catch { return ""; }
 }
 
 function pfRow(r){
@@ -202,28 +202,35 @@ async function pfAsk(path, body, method = body ? "POST" : "GET"){
   const r = await fetch("/api/portfolio" + path, {method,
     ...(body ? {headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)} : {})});
   const d = await r.json();
-  if (d.ok === false || d.error) throw new Error(d.msg || d.error);
+  if (d.ok === false || d.error) throw Object.assign(new Error(d.msg || d.error), {status: r.status});
   return d;
 }
 
 const pfAccounts = () => PF.ticked ? [...PF.ticked].join(",") : "";
 
+// A search or a sort asks only for the rows. Each kind is numbered by itself, so that
+// a newer question for rows does not throw away the charts still on their way.
 async function pfFetch({rowsOnly} = {}){
-  const asked = ++PF.asked, accounts = pfAccounts();
+  const accounts = pfAccounts(), rows = ++PF.asked.rows, chart = rowsOnly ? 0 : ++PF.asked.charts;
   const [d, ...charts] = await Promise.all([
     pfAsk("?" + new URLSearchParams({accounts, q: PF.q, sort: PF.sort, dir: PF.desc ? "desc" : "asc"})),
     ...(rowsOnly ? [] : PF.modes.map(mode => pfAsk("/slices?" + new URLSearchParams({mode, accounts})))),
   ]);
-  if (asked !== PF.asked) return;   // a later question is on its way
-  PF.data = d;
-  if (charts.length){
+  if (rows === PF.asked.rows) PF.data = d;
+  if (chart && chart === PF.asked.charts){
     PF.slices = charts.map(c => c.slices);
     PF.modeNames = charts[0].modes;
   }
 }
 
 async function pfReload(opts){
-  try { await pfFetch(opts); } catch(e){ toast(e.message); return; }
+  try { await pfFetch(opts); }
+  catch(e){
+    toast(e.message);
+    if (!PF.data && STATE.view === "portfolio")
+      document.getElementById("feed").innerHTML = `<div class="nodata">${esc(e.message)}</div>`;
+    return;
+  }
   if (STATE.view === "portfolio") renderPortfolio();
 }
 
@@ -234,8 +241,22 @@ function pfSortBy(key, desc){
 
 async function pfHide(on, passphrase = ""){
   await pfAsk("/private", {on, passphrase});
-  await pfReload();
+  pfNews.postMessage("");
+  await pfForget();
 }
+
+// Everything drawn or remembered goes first: should the reload fail, or take a while,
+// no number may stay on the screen. The other windows do the same.
+async function pfForget(){
+  PF.data = PF.settings = null;
+  const taxes = settingsOpen() && STATE.settingsPage === "taxes";
+  if (taxes) renderSettings();
+  if (STATE.view === "portfolio") document.getElementById("feed").innerHTML = `<div class="nodata">Loading…</div>`;
+  await pfReload();
+  if (taxes) loadPfSettings();
+}
+const pfNews = new BroadcastChannel("insight-portfolio");
+pfNews.onmessage = pfForget;
 
 async function pfReport(format){
   const r = await fetch("/api/portfolio/report", {method:"POST",
@@ -262,7 +283,10 @@ async function pfRefresh(){
 async function pfPoll(){
   const was = PF.job.running;
   try { PF.job = await (await fetch("/api/portfolio/refresh/status", {poll:true})).json(); }
-  catch { return; }
+  catch {
+    if (was) PF.timer = setTimeout(pfPoll, 3000);   // a code may still be asked for
+    return;
+  }
   pfAskCode(PF.job.needs_otp);
   clearTimeout(PF.timer);
   if (PF.job.running) PF.timer = setTimeout(pfPoll, 1000);
@@ -295,7 +319,11 @@ function pfAskCode(ask){
 async function pfAnswer(code){
   const id = PF.otp;
   try { await pfAsk("/otp", {id, code}); }
-  catch(e){ toast(e.message); }
+  catch(e){
+    // 409: that question is gone. Anything else can be typed again.
+    if (e.status !== 409){ document.getElementById("pf-otp-msg").textContent = e.message; return; }
+    toast(e.message);
+  }
   PF.answered = id;
   pfAskCode(null);
 }
@@ -339,7 +367,7 @@ pfFeed.addEventListener("click", e => {
   // Showing again may take the passphrase, which Settings asks for.
   if (pf === "private"){
     if (PF.data.private && (STATE.security || {}).passphrase) pfOpenSettings();
-    else pfHide(!PF.data.private).catch(err => toast(err.message));
+    else pfHide(!PF.data.private).then(() => document.getElementById("pf-private")?.focus(), err => toast(err.message));
   }
   // A new column starts with its largest, or at A.
   if (sort) pfSortBy(sort, sort === PF.sort ? !PF.desc : !!PF_COLUMNS.find(c => c[0] === sort)[2])
@@ -492,13 +520,13 @@ function pfTaxesPage(){
 }
 
 // Saves, shows the page again, and says how it went. A refusal leaves the page as
-// it is, with what was typed.
-async function pfSave(work){
+// it is, with what was typed, and so does `keep`.
+async function pfSave(work, keep){
   const say = text => { const p = document.getElementById("pf-said"); if (p) p.textContent = text; };
   try {
     const d = await work();
     if (!d) return;
-    await loadPfSettings();
+    if (!keep) await loadPfSettings();
     say(d.msg || "Saved.");
     if (STATE.view === "portfolio") await pfReload();
   } catch(e){ say(e.message); toast(e.message); }
@@ -534,7 +562,7 @@ pfPane.addEventListener("click", e => {
     : pfAsk("/people", {id, name: p.name, questrade: ""}));
 });
 pfPane.addEventListener("change", e => {
-  if (e.target.id === "pf-currency") pfSave(() => pfAsk("/settings", {currency: e.target.value}));
+  if (e.target.id === "pf-currency") pfSave(() => pfAsk("/settings", {currency: e.target.value}), true);
   const who = e.target.dataset.pfRange;
   if (who) pfSave(() => pfAsk("/settings", {tax: {[who]: e.target.value || null}}));
 });
