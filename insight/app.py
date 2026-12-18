@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import signal
 import sys
 import threading
 import webbrowser
@@ -77,8 +78,8 @@ def _recover(new_passphrase: bool) -> int:
 def _import_moneytor(folder: Path) -> int:
     """In a terminal, with InSight closed: a refresh in it could use a token meanwhile."""
     try:
-        old = import_old.read(folder.expanduser().resolve())
-        print("Found in MoneyTor: " + ", ".join(old.summary()) + ".")
+        folder = folder.expanduser().resolve()
+        print("Found in MoneyTor: " + ", ".join(import_old.read(folder).summary()) + ".")
         print(
             "This copies what InSight does not have yet into its encrypted store. MoneyTor's\n"
             "files stay as they are. Afterwards refresh only in InSight: a Questrade token\n"
@@ -87,7 +88,14 @@ def _import_moneytor(folder: Path) -> int:
         if input("Is MoneyTor closed, and shall I copy them? Type yes: ").strip().lower() != "yes":
             print("Nothing was copied.")
             return 1
-        print(f"Done. People added: {import_old.bring_in(old)}.")
+        # Read again: MoneyTor may have been open, and used a token, until now.
+        added, left_out = import_old.bring_in(import_old.read(folder))
+        print(f"Done. People added: {added}.")
+        if left_out:
+            print(
+                f"Broker sessions not copied: {left_out}. InSight has its own, or another login "
+                "for that person."
+            )
     except errors.UserError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -180,6 +188,10 @@ def _serve(args: argparse.Namespace) -> int:
     for name in paths.RECORD_NAMES:
         files.make_private(paths.app_dir() / name)
     _encrypt_old_secrets()
+
+    if threading.current_thread() is threading.main_thread():
+        # Logging out or `kill` closes it like Ctrl+C, so a broker login can finish.
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     server = Server(args.port)
     if not server.start():

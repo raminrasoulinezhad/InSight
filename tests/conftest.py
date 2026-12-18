@@ -77,7 +77,7 @@ def keychain(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> MemoryKey
 @pytest.fixture(autouse=True)
 def portfolio_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> Path:
     """Every test starts with the invented portfolio and no exchange rate to fetch."""
-    from insight.portfolio import service
+    from insight.portfolio import logins, service
     from moneytor.fx import FxError
 
     def offline() -> None:
@@ -86,6 +86,7 @@ def portfolio_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch) -> P
     folder = tmp_path_factory.mktemp("portfolio")
     monkeypatch.setattr(service, "folder", lambda: folder)
     monkeypatch.setattr(service, "live", service.Service())
+    monkeypatch.setattr(logins, "_unsaved", {})
     monkeypatch.setattr(
         service, "SnapshotFxProvider", lambda rate: SnapshotFxProvider(rate, offline)
     )

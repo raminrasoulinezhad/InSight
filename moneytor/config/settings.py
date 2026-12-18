@@ -137,6 +137,12 @@ def _build_person(person_id: str, fields: Mapping[str, str]) -> PersonCredential
             f"{sorted(unknown)}. Known fields: {sorted(_KNOWN_PERSON_FIELDS)}."
         )
 
+    # A blank line is the same as none. Spaces are kept only inside a password.
+    fields = {
+        name: text
+        for name, value in fields.items()
+        if (text := value.strip("\r\n") if name == _WS_PASSWORD else value.strip())
+    }
     ws_email = fields.get(_WS_EMAIL)
     ws_password = fields.get(_WS_PASSWORD)
     if (ws_email is None) != (ws_password is None):
@@ -158,7 +164,7 @@ def _build_person(person_id: str, fields: Mapping[str, str]) -> PersonCredential
         questrade_refresh_token=Secret(questrade) if questrade else None,
         wealthsimple_email=ws_email,
         wealthsimple_password=Secret(ws_password) if ws_password else None,
-        name=fields.get(_NAME, "").strip(),
+        name=fields.get(_NAME, ""),
     )
 
 

@@ -14,6 +14,7 @@ job is apart from `jobs`: a bot check SEDI waits on never holds up balances.
 from __future__ import annotations
 
 import contextlib
+import json
 import queue
 import re
 import secrets
@@ -31,6 +32,7 @@ from moneytor.connectors import AuthError, ConnectorError
 from moneytor.domain import Person
 from moneytor.fx import SnapshotFxProvider, StaticFxProvider, usd_cad_table
 from moneytor.persistence import SnapshotCache
+from moneytor.presentation.viewmodels import DashboardViewModel, view_model_for
 from moneytor.service import (
     apply_configured_names,
     demo_people,
@@ -40,10 +42,11 @@ from moneytor.service import (
 )
 
 from .. import errors, paths, vault
-from . import logins
+from . import logins, serialize
 
 OTP_SECONDS = 300.0
-_LAST_SIGN_IN_SECONDS = 35.0  # a little longer than one request to a broker may take
+# Two tokens may be tried, each with 30 seconds to connect and 30 to answer.
+_LAST_SIGN_IN_SECONDS = 130.0
 _GUESSED_USD_CAD = Decimal("1.36")  # until a real one is fetched; the page says so
 _PURPOSE = "portfolio"
 
@@ -104,6 +107,32 @@ def _load() -> Portfolio:
     return Portfolio(demo_people(), demo=True)
 
 
+def listings() -> AssetMap:
+    return load_asset_map(folder() / "listings.json")
+
+
+def chosen(portfolio: Portfolio, accounts: str) -> frozenset[str] | None:
+    """The ticked accounts. Nothing ticked means all of them, and so does a choice
+    that is gone since the last refresh."""
+    there = {account.id for person in portfolio.people for account in person.accounts}
+    return (frozenset(accounts.split(",")) & there) or None
+
+
+def model(portfolio: Portfolio, choices: logins.Choices, accounts: str = "") -> DashboardViewModel:
+    # In private mode no income range goes in, so nothing that comes out can show one:
+    # not the priority, not the order of the tax column, not a search on it.
+    ranges = {} if choices.private else choices.tax
+    return view_model_for(
+        portfolio.people,
+        choices.currency,
+        portfolio.rates,
+        chosen(portfolio, accounts),
+        portfolio.as_of,
+        listings(),
+        {person: rate for person, key in ranges.items() if (rate := logins.TAX_TABLE.get(key))},
+    )
+
+
 class Service:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -133,10 +162,6 @@ class Service:
     def _sectors() -> SectorMap:
         return load_sector_map(folder() / "sectors.json")
 
-    @staticmethod
-    def listings() -> AssetMap:
-        return load_asset_map(folder() / "listings.json")
-
     @contextlib.contextmanager
     def changing_logins(self) -> Iterator[None]:
         """Not during a refresh: it would save a token for a login that has changed."""
@@ -154,13 +179,11 @@ class Service:
         with self.changing_logins():
             logins.remove(person_id)
             saved = cache().load()
-            if saved is None:
-                return
-            left = tuple(person for person in saved.people if person.id != person_id)
-            if left:
+            left = tuple(p for p in saved.people if p.id != person_id) if saved else ()
+            if saved and left:
                 cache().save(left, saved.display_currency, saved.as_of, saved.usd_cad)
-            else:
-                (folder() / "snapshot.enc").unlink()
+            else:  # also one that cannot be read: theirs may be in it
+                (folder() / "snapshot.enc").unlink(missing_ok=True)
 
     # ---- the job ---------------------------------------------------------------
 
@@ -178,7 +201,13 @@ class Service:
             return False
         with self._lock:
             self._job = {"running": True, "finished": False, "ok": False}
-        threading.Thread(target=self._run, daemon=True).start()
+        try:
+            threading.Thread(target=self._run, daemon=True).start()
+        except BaseException:
+            with self._lock:
+                self._job["running"] = False
+            self._slot.release()
+            raise
         return True
 
     def _run(self) -> None:
@@ -218,11 +247,15 @@ class Service:
             rates.is_fallback and before.guessed_rate,
             time.strftime("%Y-%m-%d %H:%M"),
         )
+        choices = logins.choices()
+        # Data that cannot be shown must not take the place of data that can.
+        page = serialize.dashboard(model(fetched, choices), fetched, private=choices.private)
+        json.dumps(page, ensure_ascii=False).encode()
         with self._lock:
             self._now = fetched
         cache().save(
             people,
-            logins.choices().currency,
+            choices.currency,
             fetched.as_of,
             None if fetched.guessed_rate else fetched.usd_cad,
         )
@@ -279,6 +312,7 @@ class Service:
                 self._question.answer.put_nowait("")
                 self._question = None
         self._signing_in.acquire(timeout=_LAST_SIGN_IN_SECONDS)
+        logins.Tokens().save_waiting()
 
 
 live = Service()

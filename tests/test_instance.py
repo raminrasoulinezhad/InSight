@@ -132,6 +132,17 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 class TestClaim:
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a program at once")
+    def test_logging_out_closes_it_properly(self, launcher: Launcher):
+        # A broker login under way must get to save its new token.
+        proc = launcher.start("--no-browser")
+        launcher.url()
+        assert _until(lambda: instance.ping(launcher.url()))
+        proc.terminate()
+        assert proc.wait(20) == 0
+        assert proc.stdout and "Shutting down" in proc.stdout.read()
+        assert not (launcher.local / "server.json").exists()
+
     def test_a_copy_that_never_answers_is_reported(
         self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ):

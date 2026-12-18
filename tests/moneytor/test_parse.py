@@ -12,7 +12,7 @@ from decimal import Decimal
 
 import pytest
 
-from moneytor.connectors._parse import to_currency, to_decimal, to_money
+from moneytor.connectors._parse import to_currency, to_decimal, to_money, to_text
 from moneytor.connectors.errors import FetchError
 from moneytor.domain.enums import Currency
 from moneytor.domain.money import Money
@@ -83,3 +83,16 @@ def test_to_money_rejects_missing_amount() -> None:
 def test_to_money_rejects_missing_currency() -> None:
     with pytest.raises(FetchError, match="Unsupported currency"):
         to_money({"amount": "10"}, "x")  # currency missing -> None -> unsupported
+
+
+@pytest.mark.parametrize("value", ["1e300", "-1e15", "0e999", "1e-400", "NaN"])
+def test_sizes_nobody_holds_are_refused(value: str) -> None:
+    with pytest.raises(FetchError, match="Invalid number"):
+        to_decimal(value, "x")
+    assert to_decimal("0.000000000000000001", "x") > 0
+
+
+def test_text_is_one_printable_line() -> None:
+    assert to_text("A\ud800B\nC") == "A B C"
+    assert to_text(None) == ""
+    assert len(to_text("x" * 9999)) == 200

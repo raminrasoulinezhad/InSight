@@ -12,9 +12,11 @@ refresh reads them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import secrets
 import threading
+import time
 from typing import Any, NamedTuple
 
 from moneytor.config import PersonCredentials
@@ -89,7 +91,7 @@ def save(
         raise UserError("Enter the Wealthsimple email too.")
 
     if new.email != old.email:
-        vault.delete(_name(_WEALTHSIMPLE, new.id, "token"))
+        _drop_token(_WEALTHSIMPLE, new.id)
     if not new.email:
         vault.delete(_name(_WEALTHSIMPLE, new.id, "password"))
     elif password:
@@ -100,7 +102,7 @@ def save(
         else:
             vault.delete(_name(_QUESTRADE, new.id, "seed"))
         # The one in use came from the old seed. The new seed takes over.
-        vault.delete(_name(_QUESTRADE, new.id, "token"))
+        _drop_token(_QUESTRADE, new.id)
     # Last, so nobody is listed with a login that was not saved.
     _write(list({**everyone, new.id: new}.values()))
     return new.id
@@ -108,13 +110,10 @@ def save(
 
 def remove(person_id: str) -> None:
     _write([person for person in people() if person.id != person_id])
-    for institution, what in (
-        (_WEALTHSIMPLE, "password"),
-        (_WEALTHSIMPLE, "token"),
-        (_QUESTRADE, "seed"),
-        (_QUESTRADE, "token"),
-    ):
-        vault.delete(_name(institution, person_id, what))
+    vault.delete(_name(_WEALTHSIMPLE, person_id, "password"))
+    vault.delete(_name(_QUESTRADE, person_id, "seed"))
+    _drop_token(_WEALTHSIMPLE, person_id)
+    _drop_token(_QUESTRADE, person_id)
     choose(tax={person_id: None})
 
 
@@ -137,16 +136,55 @@ def credentials() -> tuple[PersonCredentials, ...]:
     )
 
 
+# Tokens the disk refused. The ones they replaced are spent, so until they are saved
+# these are the only way in.
+_unsaved: dict[str, str] = {}
+
+
+def _drop_token(institution: str, person_id: str) -> None:
+    name = _name(institution, person_id, "token")
+    _unsaved.pop(name, None)
+    vault.delete(name)
+
+
 class Tokens:
     """The brokers' rotating tokens. The vault lets one change through at a time, also
     between programs, and reads each back from the disk before it says it is saved."""
 
     def get(self, institution: str, person_id: str) -> str | None:
-        saved = vault.get(_name(institution, person_id, "token"))
+        """The token to sign in with. Fails while nothing can be saved, because using
+        it spends it and the next one would be lost."""
+        name = _name(institution, person_id, "token")
+        if name in _unsaved:
+            self.save(institution, person_id, _unsaved[name])
+        else:
+            self._put("broker/last sign-in", time.strftime("%Y-%m-%d %H:%M:%S"))
+        saved = vault.get(name)
         return None if saved is None else saved.reveal()
 
     def save(self, institution: str, person_id: str, token: str) -> None:
-        vault.put(_name(institution, person_id, "token"), token)
+        name = _name(institution, person_id, "token")
+        _unsaved[name] = token
+        self._put(name, token)
+        del _unsaved[name]
+
+    @staticmethod
+    def save_waiting() -> None:
+        """The last chance for a token the disk refused, as InSight closes."""
+        for name, token in _unsaved.copy().items():
+            with contextlib.suppress(OSError, UserError):
+                vault.put(name, token)
+                del _unsaved[name]
+
+    @staticmethod
+    def _put(name: str, value: str) -> None:
+        try:
+            vault.put(name, value)
+        except OSError as exc:
+            raise UserError(
+                "InSight cannot save to this computer's disk, so it did not sign in further. "
+                "Keep InSight open, make some space, and refresh again."
+            ) from exc
 
 
 # ---- choices -------------------------------------------------------------------

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -167,3 +168,11 @@ def test_a_name_outside_the_pdf_fonts_letters_does_not_stop_the_report() -> None
     people = (Person(id="a", name="\u0622\u0644\u06a9\u0633", accounts=load_accounts(FIXTURE)),)
     report = build_report(build_snapshot(people, CAD, PROVIDER), PROVIDER)
     assert render_pdf(report).startswith(b"%PDF")
+
+
+def test_a_brokers_name_cannot_add_a_picture_to_the_markdown() -> None:
+    account = load_accounts(FIXTURE)[0]
+    odd = replace(account.holdings[0], name="![x](https://example.com/a.png)|<img>")
+    people = (Person(id="a", name="A", accounts=(replace(account, holdings=(odd,)),)),)
+    text = render_markdown(build_report(build_snapshot(people, CAD, PROVIDER), PROVIDER))
+    assert "![x]" not in text and "\\!\\[x\\]" in text and "\\<img\\>" in text

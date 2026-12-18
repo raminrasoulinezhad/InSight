@@ -18,6 +18,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -178,7 +179,7 @@ def test_each_donut_adds_up(page: Browser):
     assert get(page, "/slices")["modes"] == list(slices.MODES)
     for mode in slices.MODES:
         parts = get(page, f"/slices?mode={mode.replace(' ', '%20')}")["slices"]
-        assert abs(sum(Decimal(p["fraction"]) for p in parts) - 1) < Decimal("0.0001"), mode
+        assert abs(sum(Decimal(p["fraction"]) for p in parts) - 1) < Decimal("0.001"), mode
 
 
 def test_the_chosen_currency_is_used(page: Browser):
@@ -237,6 +238,33 @@ def test_private_mode_never_sends_an_amount(page: Browser, brokers):
     assert post(page, "/report")[0] == 400
 
 
+def _fractions(node: object) -> list[str]:
+    if isinstance(node, list):
+        return [text for item in node for text in _fractions(item)]
+    if isinstance(node, dict):
+        own = [node["fraction"]] if "fraction" in node else []
+        return own + [text for item in node.values() for text in _fractions(item)]
+    return []
+
+
+def test_amounts_cannot_be_worked_out_from_the_shares(page: Browser):
+    # An exact share of a whole number of cents is a fraction that gives the cents back.
+    for path in ("", *(f"/slices?mode={m.replace(' ', '%20')}" for m in slices.MODES)):
+        found = _fractions(get(page, path))
+        assert found and all(len(text) <= len("0.1234") for text in found), path
+
+
+def test_an_income_range_cannot_be_worked_out_in_private_mode(page: Browser):
+    logins.choose(private=True)
+    seen = set()
+    for bracket in logins.TAX_TABLE.brackets:
+        logins.choose(tax={p.id: bracket.key for p in demo_people()})
+        seen.add(json.dumps([get(page, "?sort=tax"), get(page, "?q=tax%20fit:%20high")]))
+    assert len(seen) == 1, "every range gives the same page"
+    logins.choose(private=False)
+    assert json.dumps([get(page, "?sort=tax"), get(page, "?q=tax%20fit:%20high")]) not in seen
+
+
 def test_showing_amounts_again_takes_the_passphrase(page: Browser):
     auth.save_passphrase(PASS)
     page.ask("POST", "/api/login", {"passphrase": PASS})
@@ -290,6 +318,33 @@ def test_an_unexpected_failure_does_not_lock_the_next_refresh_out(page: Browser,
     brokers(lambda *_: 1 / 0)
     assert "ZeroDivisionError" in refresh(page)["error"]
     brokers()
+    assert refresh(page)["ok"]
+
+
+@pytest.mark.parametrize("name", ["\ud800", None])
+def test_data_that_cannot_be_shown_replaces_nothing(
+    page: Browser, brokers, monkeypatch, name: str | None
+):
+    person = alex()
+    refresh(page)
+    before = get(page)
+    odd = account(person, "1" if name else "1e300")
+    odd = replace(odd, holdings=(replace(odd.holdings[0], name=name or "Huge"),))
+    broker = MockConnector(Institution.WEALTHSIMPLE, (odd,))
+    monkeypatch.setattr(engine, "_connectors_for", lambda *_: [broker])
+    assert not refresh(page)["ok"]
+    assert get(page) == before
+
+
+def test_a_refresh_that_cannot_start_leaves_the_slot_free(page: Browser, monkeypatch):
+    def none_left(*_: object, **__: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(service.threading, "Thread", none_left)
+        with pytest.raises(RuntimeError):
+            service.live.refresh()
+    assert not get(page, "/refresh/status")["running"]
     assert refresh(page)["ok"]
 
 
@@ -481,6 +536,47 @@ def test_removing_someone_removes_all_of_theirs(page: Browser, brokers, portfoli
     assert post(page, "/people", id=second, name="Sam")[0] == 404
 
 
+def test_removing_someone_also_removes_balances_that_cannot_be_read(
+    page: Browser, brokers, portfolio_folder: Path
+):
+    person = alex()
+    refresh(page)
+    (portfolio_folder / "snapshot.enc").write_bytes(b"damaged" * 20)
+    service.live.remove(person)
+    assert not (portfolio_folder / "snapshot.enc").exists()
+
+
+def _full_disk(*_: object) -> None:
+    raise OSError("No space left on device")
+
+
+def test_nothing_is_signed_in_to_while_nothing_can_be_saved(monkeypatch):
+    person = alex(questrade="seed-one")
+    tokens = logins.Tokens()
+    tokens.save("questrade", person, "in-use")
+    with monkeypatch.context() as broken:
+        broken.setattr(vault, "put", _full_disk)
+        with pytest.raises(errors.UserError, match="make some space"):
+            tokens.get("questrade", person)
+    assert tokens.get("questrade", person) == "in-use"
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_a_token_the_disk_refused_is_not_lost(monkeypatch, closing: bool):
+    person = alex(questrade="seed-one")
+    logins.Tokens().save("questrade", person, "spent")
+    with monkeypatch.context() as broken:
+        broken.setattr(vault, "put", _full_disk)
+        with pytest.raises(errors.UserError):
+            logins.Tokens().save("questrade", person, "the-only-good-one")
+        with pytest.raises(errors.UserError):
+            logins.Tokens().get("questrade", person)
+    if closing:
+        service.live.stop()
+        logins._unsaved.clear()
+    assert logins.Tokens().get("questrade", person) == "the-only-good-one"
+
+
 def test_twenty_tokens_saved_at_once_are_all_kept():
     together = threading.Barrier(20)
 
@@ -564,7 +660,7 @@ def test_everything_comes_over_and_the_old_folder_is_untouched(old: Path, portfo
         "2 people", "1 Wealthsimple logins", "1 Questrade logins", "2 broker sessions",
     ]  # fmt: skip
     assert "invented" not in repr(found)
-    assert import_old.bring_in(found) == 2
+    assert import_old.bring_in(found) == (2, 0)
     assert _files(old) == before
     assert [p.name for p in logins.people()] == ["Casey", "Sam"]
     tokens = logins.Tokens()
@@ -583,12 +679,43 @@ def test_a_second_import_never_goes_back_in_time(old: Path):
     tokens.save("questrade", "casey", "rotated-2")
     logins.choose(currency="CAD", tax={"casey": logins.TAX_TABLE.brackets[5].key})
     logins.save("sam", name="Samantha", email="new@example.com", password="newer")
-    assert import_old.bring_in(import_old.read(old)) == 0
+    assert import_old.bring_in(import_old.read(old)) == (0, 2), "and it says so"
     assert tokens.get("questrade", "casey") == "rotated-2"
     assert tokens.get("wealthsimple", "sam") is None, "a session of the email they left"
     assert logins.people()[1].name == "Samantha"
     assert logins.choices().currency is CAD
     assert logins.choices().tax == {"casey": logins.TAX_TABLE.brackets[5].key}
+
+
+def test_blank_lines_and_spaces_do_not_lose_the_tokens(old: Path):
+    (old / ".env").write_text(
+        'MONEYTOR__casey__QUESTRADE_REFRESH_TOKEN=" invented-seed "\n'
+        "MONEYTOR__casey__WEALTHSIMPLE_EMAIL=\n"
+        "MONEYTOR__casey__WEALTHSIMPLE_PASSWORD=\n"
+        'MONEYTOR__sam__WEALTHSIMPLE_EMAIL=" sam@example.com"\n'
+        'MONEYTOR__sam__WEALTHSIMPLE_PASSWORD=" spaces count "\n',
+        encoding="utf-8",
+    )
+    assert import_old.bring_in(import_old.read(old)) == (2, 0)
+    assert logins.Tokens().get("questrade", "casey") == "rotated-1"
+    password = logins.credentials()[1].wealthsimple_password
+    assert password and password.reveal() == " spaces count "
+
+
+def test_a_token_moneytor_used_while_the_question_waited_is_the_one_copied(
+    old: Path, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(paths, "local_dir", lambda: tmp_path)
+
+    def answer(_question: str) -> str:
+        (tmp_path / "synced" / "tokens.json").write_text(
+            json.dumps({"questrade": {"casey": "rotated-2"}})
+        )
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert app.main(["--import-moneytor", str(old)]) == 0
+    assert logins.Tokens().get("questrade", "casey") == "rotated-2"
 
 
 def test_an_import_that_stopped_can_be_finished(old: Path, monkeypatch):

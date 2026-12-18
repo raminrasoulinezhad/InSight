@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response
 from moneytor.aggregation import build_snapshot
 from moneytor.domain import Currency
 from moneytor.presentation import slices as donuts
-from moneytor.presentation.viewmodels import DashboardViewModel, filter_people, view_model_for
+from moneytor.presentation.viewmodels import filter_people
 from moneytor.reporting import build_report, render_markdown, render_pdf
 
 from .. import auth, errors
@@ -28,28 +28,6 @@ from .replies import Form, reply
 router = APIRouter(prefix="/api/portfolio")
 
 
-def _chosen(accounts: str, portfolio: service.Portfolio) -> frozenset[str] | None:
-    """The ticked accounts. Nothing ticked means all of them, and so does a choice
-    that is gone since the last refresh."""
-    there = {account.id for person in portfolio.people for account in person.accounts}
-    return (frozenset(accounts.split(",")) & there) or None
-
-
-def _model(
-    portfolio: service.Portfolio, accounts: str, choices: logins.Choices
-) -> DashboardViewModel:
-    table = logins.TAX_TABLE
-    return view_model_for(
-        portfolio.people,
-        choices.currency,
-        portfolio.rates,
-        _chosen(accounts, portfolio),
-        portfolio.as_of,
-        service.live.listings(),
-        {person: rate for person, key in choices.tax.items() if (rate := table.get(key))},
-    )
-
-
 @router.get("")
 def holdings(
     accounts: str = "", q: str = "", sort: str = "value", dir: str = "desc"
@@ -57,7 +35,7 @@ def holdings(
     portfolio, choices = service.live.current(), logins.choices()
     return reply(
         **serialize.dashboard(
-            _model(portfolio, accounts, choices),
+            service.model(portfolio, choices, accounts),
             portfolio,
             private=choices.private,
             query=q,
@@ -69,11 +47,14 @@ def holdings(
 
 @router.get("/slices")
 def slices(mode: str = "Holdings", accounts: str = "") -> JSONResponse:
-    model = _model(service.live.current(), accounts, logins.choices())
+    model = service.model(service.live.current(), logins.choices(), accounts)
     parts = donuts.slices(mode, model.rows)
     return reply(
         modes=donuts.MODES,
-        slices=[{"label": p.label, "fraction": str(p.fraction), "detail": p.detail} for p in parts],
+        slices=[
+            {"label": p.label, "fraction": serialize.share(p.fraction), "detail": p.detail}
+            for p in parts
+        ],
     )
 
 
@@ -198,10 +179,10 @@ def report(body: Report) -> Response:
     if choices.private:
         raise errors.UserError("Turn private mode off first: a report shows amounts.")
     snapshot = build_snapshot(
-        filter_people(portfolio.people, _chosen(body.accounts, portfolio)),
+        filter_people(portfolio.people, service.chosen(portfolio, body.accounts)),
         choices.currency,
         portfolio.rates,
-        service.live.listings(),
+        service.listings(),
         as_of=portfolio.as_of,
     )
     made = build_report(snapshot, portfolio.rates, title="Portfolio report")

@@ -57,3 +57,5 @@ def setup_logging(level: str = "INFO", secrets: Iterable[str] = ()) -> None:
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(level.upper())
+    # At INFO it writes every address, and a Questrade login has its token in one.
+    logging.getLogger("httpx").setLevel(logging.WARNING)

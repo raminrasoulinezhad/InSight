@@ -116,9 +116,9 @@ def _login(person: PersonCredentials) -> tuple[str | None, ...]:
     )
 
 
-def bring_in(old: Old) -> int:
+def bring_in(old: Old) -> tuple[int, int]:
     """Save what is not here yet, tokens last, and compare it with the original.
-    Returns how many people were added."""
+    Returns how many people were added, and how many broker sessions were left out."""
     with service.live.changing_logins():
         there = {person.id for person in logins.people()}
         added = [person for person in old.settings.people if person.person_id not in there]
@@ -155,9 +155,11 @@ def bring_in(old: Old) -> int:
             )
             if service.cache().load() != balances:
                 raise UserError("The balances read back differently. MoneyTor still has them.")
-        tokens = logins.Tokens()
+        tokens, left_out = logins.Tokens(), 0
         for (institution, person_id), token in old.tokens.items():
             # One that is here already is newer: InSight has used the old one.
             if person_id in same and tokens.get(institution, person_id) is None:
                 tokens.save(institution, person_id, token)
-        return len(added)
+            elif tokens.get(institution, person_id) != token:
+                left_out += 1
+        return len(added), left_out

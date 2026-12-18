@@ -84,11 +84,12 @@ def test_tooltip_explains_the_numbers() -> None:
     assert "Capital gains" in tip
 
 
-def test_private_mode_keeps_rates_but_drops_dollars() -> None:
+def test_private_mode_says_only_what_kind_of_income_it_is() -> None:
     fit = _fit(TaxKind.CDN_DIVIDEND, Income(cdn_dividends=Decimal("0.04")))
-    tip = _detail(fit, VALUE, private=True)
-    assert "1.02% of value" in tip
-    assert "$" not in tip, "nor the income range the person chose"
+    assert tax_view.detail(fit, VALUE, private=True) == [
+        "Canadian dividend payer — yield 4.00%",
+        "Tax figures are hidden in private mode.",
+    ]
 
 
 def test_low_bracket_canadian_dividends_say_so() -> None:

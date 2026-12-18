@@ -75,12 +75,14 @@ def sort_key(fit: TaxFit | None) -> Decimal:
 def detail(fit: TaxFit | None, value: Money, *, private: bool) -> list[str]:
     """The reasoning behind the cell, with figures, one line each.
 
-    In private mode dollar amounts are left out, a person's income range too;
-    rates and yields stay.
+    In private mode only the kind of income and its yield are left: the tax rates
+    beside a person's name give their income range away.
     """
     if fit is None:
         return []
     lines = [f"{_KIND_NAMES[fit.kind]}{_income_note(fit)}"]
+    if private:
+        return [*lines, "Tax figures are hidden in private mode."]
     if fit.kind is TaxKind.GIC:
         lines += _gic_lines(fit)
     elif fit.kind is TaxKind.UNKNOWN:
@@ -88,7 +90,7 @@ def detail(fit: TaxFit | None, value: Money, *, private: bool) -> list[str]:
     elif fit.kind is TaxKind.CASH:
         lines.append("Interest earned on cash balances isn't reported by the brokers.")
     elif fit.bracket is not None and fit.priority is not None:
-        lines += _priced_lines(fit, value, private=private)
+        lines += _priced_lines(fit, value)
     if fit.kind is TaxKind.TRUST:
         lines.append(
             "Distributions are treated as income here, which overstates the tax "
@@ -102,7 +104,7 @@ def detail(fit: TaxFit | None, value: Money, *, private: bool) -> list[str]:
         TaxKind.OTHER,
     ):
         lines.append(_GAINS)
-    if fit.tax_now is not None and fit.kind not in (TaxKind.CASH, TaxKind.UNKNOWN) and not private:
+    if fit.tax_now is not None and fit.kind not in (TaxKind.CASH, TaxKind.UNKNOWN):
         lines.append(f"Estimated yearly tax as held today: ≈ {fit.tax_now.format()}")
     if fit.bracket is None and fit.kind not in (TaxKind.CASH, TaxKind.UNKNOWN):
         lines.append(_SET_BRACKET)
@@ -120,17 +122,17 @@ def _income_note(fit: TaxFit) -> str:
     return f" — yield {paid:.2%}" if paid else ""
 
 
-def _priced_lines(fit: TaxFit, value: Money, *, private: bool) -> list[str]:
+def _priced_lines(fit: TaxFit, value: Money) -> list[str]:
     assert fit.bracket is not None and fit.benefit is not None and fit.priority is not None
     who = fit.holder or ""
-    income_range = "" if private else f" ({fit.bracket.label[0].lower()}{fit.bracket.label[1:]})"
-    lines = [f"Yearly tax on its income at {who}'s income{income_range}:"]
+    income_range = fit.bracket.label[0].lower() + fit.bracket.label[1:]
+    lines = [f"Yearly tax on its income at {who}'s income ({income_range}):"]
     for account, name in _SHOWN_ACCOUNTS:
         rate = yearly_tax(fit.income, account, fit.bracket)
         if rate == 0:
             lines.append(f"  {name}: none")
             continue
-        amount = "" if private else f" (≈ {(value * rate).quantize().format()})"
+        amount = f" (≈ {(value * rate).quantize().format()})"
         lines.append(f"  {name}: {rate:.2%} of value{amount}")
     lines.append(_verdict(fit.benefit, fit.priority, fit.income))
     return lines

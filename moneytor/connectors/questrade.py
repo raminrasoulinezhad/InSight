@@ -31,6 +31,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -39,7 +40,7 @@ from moneytor.domain.enums import AccountType, AssetClass, Currency, Institution
 from moneytor.domain.models import Account, Holding
 from moneytor.domain.money import Money
 
-from ._parse import account_type_for
+from ._parse import account_type_for, to_text
 from ._parse import to_currency as _currency
 from ._parse import to_decimal as _decimal
 from .errors import AuthError, ConnectorError, FetchError, RateLimitError
@@ -97,6 +98,15 @@ def _price(value: Any, currency: Currency) -> Money | None:
     if value in (None, 0, "0", ""):
         return None
     return Money(_decimal(value, "highPrice52"), currency)
+
+
+def _own_server(address: Any) -> str:
+    """The address that will be sent the access token, if it is Questrade's."""
+    url = urlsplit(str(address))
+    host = url.hostname or ""
+    if url.scheme != "https" or not host.endswith(".questrade.com") or url.netloc != host:
+        raise AuthError("Questrade named a server that is not its own.")
+    return f"https://{host}/"
 
 
 @dataclass(frozen=True)
@@ -165,13 +175,16 @@ class QuestradeConnector:
             except AuthError as exc:
                 last_error = exc
                 continue
-            new_token = data.get("refresh_token")
-            if not new_token or "access_token" not in data or "api_server" not in data:
+            fields = data if isinstance(data, dict) else {}
+            new_token = fields.get("refresh_token")
+            if isinstance(new_token, str) and new_token:
+                # Before anything else can fail: the one just used is spent.
+                self._token_store.save(_INSTITUTION_KEY, self._person_id, new_token)
+            if not new_token or "access_token" not in fields or "api_server" not in fields:
                 raise AuthError("Questrade auth response missing expected fields.")
-            self._token_store.save(_INSTITUTION_KEY, self._person_id, new_token)
             self._session = _Session(
-                access_token=data["access_token"],
-                api_server=data["api_server"].rstrip("/") + "/",
+                access_token=str(fields["access_token"]),
+                api_server=_own_server(fields["api_server"]),
             )
             return
         assert last_error is not None  # loop ran at least once; only AuthError swallowed
@@ -192,7 +205,7 @@ class QuestradeConnector:
                 params={"grant_type": "refresh_token", "refresh_token": token},
             )
         except httpx.HTTPError as exc:
-            raise FetchError(f"Questrade auth request failed: {exc}.") from exc
+            raise FetchError(f"Questrade auth request failed: {type(exc).__name__}.") from exc
         if response.status_code in (httpx.codes.BAD_REQUEST, httpx.codes.UNAUTHORIZED):
             raise AuthError(f"Questrade rejected the refresh token (HTTP {response.status_code}).")
         self._raise_for_status(response)
@@ -207,7 +220,7 @@ class QuestradeConnector:
         return tuple(self._map_account(node) for node in accounts_node)
 
     def _map_account(self, node: Any) -> Account:
-        number = str(node["number"])
+        number = to_text(node["number"])
         positions = self._get(f"v1/accounts/{number}/positions").get("positions", [])
         balances = self._get(f"v1/accounts/{number}/balances")
         symbol_ids = [p["symbolId"] for p in positions if "symbolId" in p]
@@ -227,8 +240,8 @@ class QuestradeConnector:
     def _map_position(self, node: Any, symbols: dict[int, _SymbolInfo]) -> Holding:
         info = symbols.get(node.get("symbolId"))
         if info is None:
-            raise FetchError(f"Missing symbol info for position {node.get('symbol')!r}.")
-        symbol = str(node.get("symbol") or "")
+            raise FetchError("Missing symbol info for position.")
+        symbol = to_text(node.get("symbol"))
         if node.get("currentMarketValue") is None:
             _LOG.warning("Questrade sent no market value for %s; counting it as zero.", symbol)
         return Holding(
@@ -288,8 +301,8 @@ class QuestradeConnector:
             info[int(symbol["symbolId"])] = _SymbolInfo(
                 currency=currency,
                 asset_class=_SECURITY_TYPES.get(str(symbol.get("securityType")), AssetClass.OTHER),
-                name=str(symbol.get("description") or ""),
-                sector=normalize_sector(str(symbol.get("industrySector") or "")),
+                name=to_text(symbol.get("description")),
+                sector=normalize_sector(to_text(symbol.get("industrySector"))),
                 high_52w=_price(symbol.get("highPrice52"), currency),
                 dividend_yield=_yield_fraction(symbol.get("yield")),
             )
@@ -308,7 +321,9 @@ class QuestradeConnector:
                     params=params,
                 )
             except httpx.HTTPError as exc:
-                raise FetchError(f"Questrade request to {path} failed: {exc}.") from exc
+                raise FetchError(
+                    f"Questrade request to {path} failed: {type(exc).__name__}."
+                ) from exc
             if response.status_code != httpx.codes.TOO_MANY_REQUESTS:
                 self._raise_for_status(response)
                 return response.json()

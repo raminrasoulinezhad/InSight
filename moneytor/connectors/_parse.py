@@ -34,11 +34,18 @@ def to_decimal(value: Any, where: str) -> Decimal:
     """
     try:
         result = Decimal(str(value))
-        if not result.is_finite():
+        # Nor sizes nobody holds: they break rounding, and with it every page.
+        if not result.is_finite() or not -30 < result.adjusted() < 15:
             raise InvalidOperation
     except (InvalidOperation, TypeError) as exc:
-        raise FetchError(f"Invalid number at {where}: {value!r}.") from exc
+        raise FetchError(f"Invalid number at {where}.") from exc
     return result
+
+
+def to_text(value: Any) -> str:
+    """A broker's text in one line that every page, file and report can hold."""
+    text = "" if value is None else str(value)
+    return "".join(c if c.isprintable() else " " for c in text[:200]).strip()
 
 
 def to_currency(value: Any, where: str) -> Currency:
@@ -46,13 +53,13 @@ def to_currency(value: Any, where: str) -> Currency:
     try:
         return Currency(value)
     except ValueError as exc:
-        raise FetchError(f"Unsupported currency at {where}: {value!r}.") from exc
+        raise FetchError(f"Unsupported currency at {where}.") from exc
 
 
 def to_money(node: Any, where: str) -> Money:
     """Parse an ``{"amount": ..., "currency": ...}`` node into ``Money``."""
     if not isinstance(node, dict):
-        raise FetchError(f"Expected a money object at {where}: {node!r}.")
+        raise FetchError(f"Expected a money object at {where}.")
     return Money(to_decimal(node.get("amount"), where), to_currency(node.get("currency"), where))
 
 

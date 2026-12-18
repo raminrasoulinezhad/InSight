@@ -11,17 +11,28 @@ Private mode is kept here, not in the page: what it hides is never sent.
 
 from __future__ import annotations
 
-from typing import Any
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 from moneytor.domain import AssetClass
 from moneytor.formatting import format_asset_class, format_quantity, format_sector
 from moneytor.presentation import search, sorting, tax_view
 from moneytor.presentation.viewmodels import DashboardViewModel, HoldingRow, KpiModel
 
-from .service import Portfolio
+if TYPE_CHECKING:
+    from .service import Portfolio
 
-# Held as one piece, so its "price" is what the owner has in it.
-_PRICE_IS_AMOUNT = frozenset({AssetClass.GIC.value, AssetClass.FIXED_INCOME.value})
+# Often held as one piece, so its "price" is what the owner has in it. A GIC of a type
+# the broker has no name for arrives as "other".
+_PRICE_IS_AMOUNT = frozenset(
+    {AssetClass.GIC.value, AssetClass.FIXED_INCOME.value, AssetClass.OTHER.value}
+)
+
+
+def share(fraction: Decimal) -> str:
+    """A part of the whole, rounded: amounts are whole cents, so an exact fraction
+    gives the amounts themselves back."""
+    return str(fraction.quantize(Decimal("0.0001")))
 
 
 def _row(rank: int, row: HoldingRow, private: bool) -> dict[str, Any]:
@@ -35,14 +46,14 @@ def _row(rank: int, row: HoldingRow, private: bool) -> dict[str, Any]:
         "asset_class": format_asset_class(row.asset_class),
         "quantity": None if private else format_quantity(row.quantity, places=4),
         "value": None if private else {"amount": str(row.value.amount), "text": row.value.format()},
-        "allocation": {"fraction": str(row.allocation), "text": row.allocation_pct},
+        "allocation": {"fraction": share(row.allocation), "text": row.allocation_pct},
         "high_52w_gap": row.high_52w_text,
         "price": None if hide_price else row.unit_price_text,
         "avg_cost": None
         if hide_price
         else {"text": row.avg_cost_text, "partial": row.avg_cost_partial},
         "accounts": [
-            {"bucket": bucket.value, "fraction": str(share)} for bucket, share in row.account_mix
+            {"bucket": bucket.value, "fraction": share(part)} for bucket, part in row.account_mix
         ],
         "tax_fit": {
             "text": tax_view.cell_text(row.tax_fit),
@@ -65,9 +76,9 @@ def dashboard(
     portfolio: Portfolio,
     *,
     private: bool,
-    query: str,
-    column: str,
-    descending: bool,
+    query: str = "",
+    column: str = "value",
+    descending: bool = True,
 ) -> dict[str, Any]:
     # Ranked before the search, so a row keeps its place in the whole portfolio.
     ranked = enumerate(sorting.ordered(model.rows, column, descending=descending), 1)

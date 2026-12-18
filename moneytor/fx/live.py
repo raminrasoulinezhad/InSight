@@ -51,7 +51,7 @@ def fetch_usd_cad(client: httpx.Client | None = None) -> Decimal:
     finally:
         if owns_client:
             client.close()
-    if not _PLAUSIBLE_USD_CAD[0] <= value <= _PLAUSIBLE_USD_CAD[1]:
+    if not value.is_finite() or not _PLAUSIBLE_USD_CAD[0] <= value <= _PLAUSIBLE_USD_CAD[1]:
         # A malformed or misread response would otherwise revalue every USD
         # holding; keeping the previous rate is the safer failure.
         raise FxError(f"Implausible USD->CAD rate: {value}.")
