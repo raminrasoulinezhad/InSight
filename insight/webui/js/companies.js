@@ -176,7 +176,7 @@ function renderCompany(c){
     <div class="company-head">
       <span class="name">${esc(c.issuer_name)}</span>
       <span class="ticker">${esc(c.exchange)}:${esc(c.ticker)}</span>
-      <span class="sub">${nIns} · ${c.txn_count} txns${c.latest_date? " · latest "+c.latest_date : ""}</span>
+      <span class="sub">${nIns} · ${c.txn_count} txns${c.latest_date? " · latest "+esc(c.latest_date) : ""}</span>
       ${warn}
       ${sediBtn}
       <button type="button" class="sedi-link chart-btn" title="Open the price chart for this company"
@@ -335,7 +335,7 @@ async function runSearch(){
     if (!cands.length){ showPicker(`<div class="msg">No matching issuers found.</div>`); return; }
     showPicker(cands.map((c,i) => `
       <div class="cand" data-i="${i}">
-        <span class="flag">${flag(c.country)}</span>
+        <span class="flag">${esc(flag(c.country))}</span>
         <div class="nm">
           <div>${esc(c.legal_name)}</div>
           <div class="sub">${esc(c.exchange_raw||c.exchange)} · ${esc(c.country)}</div>

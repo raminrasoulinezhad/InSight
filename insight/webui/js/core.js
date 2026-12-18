@@ -4,7 +4,10 @@
 // http://www.apache.org/licenses/LICENSE-2.0. Provided "AS IS", WITHOUT
 // WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 
+// A currency code comes from a filing and goes into HTML, so only letters pass.
+const curCode = c => String(c || "").replace(/[^A-Za-z]/g, "");
 const fmtMoney = (v, cur) => {
+  cur = curCode(cur);
   if (!v) return (cur||"") + "0";
   const abs = Math.abs(v); let s;
   if (abs >= 1e9) s = (v/1e9).toFixed(2)+"B";
@@ -15,7 +18,7 @@ const fmtMoney = (v, cur) => {
 };
 const fmtShares = n => !n ? "0" : n.toLocaleString();
 const fmtPrice = (v, cur) => v == null ? "—" :
-  (cur ? cur+" " : "$") + v.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:4});
+  (curCode(cur) ? curCode(cur)+" " : "$") + v.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:4});
 
 let STATE = { view:"companies", data:null, insiders:null, q:"", qnorm:"", filter:"all", range:"d14",
               notify:null, alarmKeys:new Set(), alarmById:{}, sediPages:new Set(),
@@ -55,8 +58,10 @@ function bellBtn(type, d){
     title="${on?'Remove alarm — you are notified of new transactions':'Set an alarm for new transactions'}">🔔</button>`;
 }
 
-function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,
-  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// A link out of the app. Anything but https (javascript:, data:) goes nowhere.
+const extLink = url => /^https:\/\//i.test(url || "") ? esc(url) : "#";
 
 /* ---- cross-navigation + a short back-stack ------------------------------- */
 // The two tabs are the same trades sliced differently, so following a name from

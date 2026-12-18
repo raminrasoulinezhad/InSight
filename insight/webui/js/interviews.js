@@ -117,7 +117,7 @@ function interviewCard(v){
         <div class="iv-speaker">${esc(v.speaker || "Unattributed")}</div>
         <div class="iv-meta">${esc(v.title || v.video_id)}</div>
         <div class="iv-meta">
-          <a href="${esc(watchUrl(v.video_id))}" target="_blank" rel="noopener">watch ↗</a>
+          <a href="${extLink(watchUrl(v.video_id))}" target="_blank" rel="noopener">watch ↗</a>
           · ${esc(v.published || (v.fetched || "").slice(0, 10))} · ${esc(cardEngine(v))}
         </div>
       </div>
@@ -138,7 +138,7 @@ function interviewCard(v){
 // lookup settled is said so, since + Add would file comments under a guess.
 function ivExtras(c){
   const bits = [];
-  if (c.at) bits.push(`<a href="${esc(c.at)}" target="_blank" rel="noopener">▶ ${esc(ivClock(c.t))}</a>`);
+  if (c.at) bits.push(`<a href="${extLink(c.at)}" target="_blank" rel="noopener">▶ ${esc(ivClock(c.t))}</a>`);
   if (c.position) bits.push(`guest ${esc(c.position)} it`);
   if (c.checked) bits.push(`name ${esc(c.checked)}`);
   else if (c.name_confidence === "low") bits.push(`name unsure${c.clue ? ": " + esc(c.clue) : ""}`);

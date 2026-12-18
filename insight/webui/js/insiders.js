@@ -50,7 +50,7 @@ function renderPersonCompany(c){
     </div>
     <div class="foot">
       <span>net ${c.net_value>=0?'+':''}${fmtMoney(c.net_value, cur)}</span>
-      <span>latest ${c.latest_date||"—"}</span>
+      <span>latest ${esc(c.latest_date||"—")}</span>
     </div>
   </div>`;
 }
@@ -68,7 +68,7 @@ function renderPerson(p){
       <span class="badge ${kind}">${kind}</span>
       <button class="sedi-link" data-nick="${esc(p.insider_name)}"
         title="${nickOf(p.insider_name) ? "Change the name you know this insider by" : "Add the name you know this insider by, like the owner of a holding company"}">✎ Nickname</button>
-      <span class="sub">${esc(roles)} · ${nCo} · ${p.txn_count} txns${p.latest_date? " · latest "+p.latest_date : ""}
+      <span class="sub">${esc(roles)} · ${nCo} · ${p.txn_count} txns${p.latest_date? " · latest "+esc(p.latest_date) : ""}
         · net ${p.net_value>=0?'+':''}${fmtMoney(p.net_value, cur)}</span>
       ${bellBtn("person", {name:p.insider_name, label:p.insider_name})}
       ${sediFindBtn(p)}
