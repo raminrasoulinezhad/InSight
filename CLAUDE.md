@@ -27,7 +27,7 @@ data services.
 - **Cross-links + back-stack** — an insider name opens that insider, a company on
   their card opens that company; Back (and Alt+←) walks up to 10 states.
 - **Two data sources, both official** — **SEDI** for Canadian companies and
-  **SEC EDGAR** (Form 4s) for US ones, once `INSIGHT_SEC_CONTACT` is set. Both
+  **SEC EDGAR** (Form 4s) for US ones, once a contact email is set (Settings ▸ Data sources, or `INSIGHT_SEC_CONTACT`). Both
   run from **↻ Fetch all**. See below. MarketBeat was removed in Dec 2026: it
   walled every run behind Cloudflare, and getting past that would be evasion.
   Its saved trades still show (`source: "marketbeat"`, untagged snapshots).
@@ -124,7 +124,7 @@ data services.
 ```bash
 uv run insight                 # serve + open browser
 uv run insight --window        # chromeless desktop window
-uv run insight-scrape          # SEC Form 4s for US companies (needs INSIGHT_SEC_CONTACT)
+uv run insight-scrape          # SEC Form 4s for US companies (needs a contact email)
 uv run insight-scrape --source sedi     # official SEDI; minimized browser
 uv run insight-scrape --insider Sprott  # SEDI person search: which companies?
 uv run python -m insight.interviews URL -o report.txt   # interviews, as a dry run
@@ -193,7 +193,7 @@ reload, Python edits need an app restart.
   company's filing list plus what is new. Only the non-derivative table is
   read, or every option exercise would appear twice. People are looked up
   family-name first ("Friedland Robert") and `pick_owner` never guesses between
-  namesakes. The contact email is personal: `.env` only, never the repo.
+  namesakes. The contact email is personal: Settings or `.env`, never the repo.
 - **One regulator per company.** EDGAR fetches every US listing, plus any
   watchlist company listed elsewhere that the SEC lists under the same ticker
   and name *and* SEDI does not already cover (`edgar.sec_registrants`): US
@@ -221,11 +221,14 @@ reload, Python edits need an app restart.
   and every `claude -p` turn (`claude_code.call`), also adds its tokens in/out to
   `token_usage.json` (`llm.count_tokens`), shown in Settings ▸ AI ▸ Token use.
   `tests/conftest.py` points that file at tmp for every test.
-- **Secrets stay on this machine, records may travel.** AI keys (`ai.json`) and
-  the email password (`notify-secrets.json`, split out of `notify.json`, which
-  moves with the records into a possibly synced folder) live in the per-OS
-  folder, written 0600. A password left in an old `notify.json` is moved out at
-  startup (`notify.move_password_out`).
+- **Secrets stay on this machine, encrypted; records may travel.** AI keys and the
+  email password live in `secrets.enc` (`vault.py`, AES-256-GCM) in the per-OS
+  folder; its key is in the OS keychain, or wrapped with the passphrase where there
+  is none. Never add a plain-text fallback, and never make a new key while a file
+  needs the old one. A locked vault raises `VaultLocked`: alerts then wait, unseen,
+  for the next run. Keys in plain text from 0.4 are moved in at startup. `Secret`
+  prints as `***`, and `errors.report` scrubs every secret the process has used.
+  `tests/conftest.py` gives every test an in-memory keychain.
 - **A SEDI company name only gets a ticker when the names match.** SEDI reports
   legal names; `resolve_tickers` looks each up and takes a Canadian listing only
   if `same_listing_name` agrees. Taking the first fuzzy hit filed Tourmaline's
@@ -339,7 +342,8 @@ insight/
   instance.py     one running app per user: OS file lock + the address later launches open
   issuers.py      name -> issuer resolver (TradingView) + watchlist add/remove
   interviews.py   YouTube transcript -> per-company bullets, matched to the watchlist
-  ai.py           which LLM keys are on; keys typed in Settings stay on this computer
+  vault.py        passwords and keys, encrypted; the key is in the OS keychain
+  ai.py           which LLM keys are on; keys typed in Settings go in the vault
   claude_code.py  the user's `claude` CLI as an interview engine (passes or one agent run)
   llm.py          routes one LLM call across the keys Settings (or .env) has turned on
   notify.py       alarms + notifications (email/ntfy), evaluated after each scrape

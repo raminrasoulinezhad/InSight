@@ -44,7 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import files
+from . import files, paths
 from .paths import app_dir, read_json
 
 # A token is about four characters of English. Measured against a real 16.7 min
@@ -644,14 +644,19 @@ def routes_from_env(env: dict[str, str]) -> list[Route]:
 
 
 def load_env(env_path: Path | None = None) -> dict[str, str]:
-    """`.env` in the repo root, overlaid on the process environment.
+    """`.env` overlaid on the process environment.
+
+    It is looked for in the app's own folder, then in the repo root, where only a
+    source checkout has one. The first wins for a name that is in both.
 
     A name set in the file wins over the process, which is what a developer
     expects when both exist. The AI settings page can still replace a key
     after this, and that saved key stays out of the file.
     """
-    path = env_path or Path(__file__).resolve().parent.parent / ".env"
-    return {**os.environ, **load_dotenv(path)}
+    if env_path:
+        return {**os.environ, **load_dotenv(env_path)}
+    repo = load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    return {**os.environ, **repo, **load_dotenv(paths.local_dir() / ".env")}
 
 
 def default_router(env_path: Path | None = None) -> LLMRouter:

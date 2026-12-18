@@ -42,7 +42,7 @@ def test_webui_javascript_suite():
     proc = subprocess.run(
         ["node", "--test", *files],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
     )
     if proc.returncode != 0:

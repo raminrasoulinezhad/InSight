@@ -21,7 +21,7 @@ Records can be pointed at another folder (Settings, or storage.json in the
 per-OS folder). The pointer stays in the per-OS folder, so the app can still
 find its data when the chosen folder is a synced directory. Browser profiles
 stay in the per-OS folder: a sync client rewriting a live Chromium profile
-corrupts it. AI keys typed in Settings stay there too (`ai.json`): a secret
+corrupts it. Passwords and keys stay there too (`vault.py`): a secret
 does not belong in a folder that gets synced or backed up with the records.
 """
 
@@ -116,11 +116,7 @@ def storage_file() -> Path:
 
 
 def ai_file() -> Path:
-    """Which AI keys are on, and any key typed in Settings.
-
-    Stays in the per-OS folder. A key is a secret, so it is not copied into a
-    folder the user picked for their records, and it is not backed up with them.
-    """
+    """Which AI keys are on. The keys themselves are in the vault."""
     return local_dir() / "ai.json"
 
 

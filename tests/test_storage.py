@@ -67,7 +67,8 @@ def test_records_move_profiles_stay_and_a_backup_remains(home: Path) -> None:
     assert paths.read_storage_root() == dest.resolve()
     assert paths.app_dir() == dest.resolve()
     assert (dest / "notes.json").read_text(encoding="utf-8") == "secret-note"
-    assert (dest / "notes.json").stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert (dest / "notes.json").stat().st_mode & 0o777 == 0o600
     assert (dest / "data" / "store.json").read_text(encoding="utf-8") == '{"version":1}\n'
     assert (dest / "cache" / "edgar" / "a.xml").read_bytes() == b"<form4>"
     assert not (dest / "chrome-profile").exists()

@@ -825,8 +825,8 @@ button each, up to ntfy's limit of three. A *search* rather than a direct
 code Google uses (`TSE`, `CVE`, `CNSX`, …) and not the one in our records — a
 wrong guess is a dead page, while a search merely shows results.
 
-State lives in `notify.json` **in the app folder, never the repo** — it holds the
-SMTP password (masked in API responses). Sends are best-effort and wrapped, so a
+State lives in `notify.json` **in the app folder, never the repo**. The
+SMTP password is in the vault (`vault.py`) and masked in API responses. Sends are best-effort and wrapped, so a
 notification failure never breaks a scrape, and an alarm's `seen` baseline only
 advances once a channel actually delivered — a transient outage retries.
 

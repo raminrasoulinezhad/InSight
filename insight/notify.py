@@ -57,7 +57,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from . import files
+from . import files, vault
 from .aggregate import (
     _person_key,
     _txn_key,
@@ -93,26 +93,21 @@ _MASK = "••••••••"  # returned to the UI instead of the real SMT
 _CFG_LOCK = threading.RLock()
 
 
-_SECRET_NAME = "notify-secrets.json"
+_PASSWORD = "smtp/password"
 
 
-def secret_file(path: Path) -> Path:
-    """Where the email password is kept, apart from notify.json.
-
-    Beside it, except when notify.json is in a records folder the user picked,
-    which is often a synced one: then on this machine only, like the AI keys.
-    notify.json itself moves with the records; a password must not ride along
-    to a cloud folder (and its version history).
-    """
+def _old_secret_file(path: Path) -> Path:
+    """Where 0.4 kept the email password: beside notify.json, or on this machine
+    when that is in a records folder the user picked."""
     from . import paths
 
     try:
         here = path.parent.resolve()
         if here == paths.app_dir().resolve() and here != paths.local_dir().resolve():
-            return paths.local_dir() / _SECRET_NAME
+            return paths.local_dir() / "notify-secrets.json"
     except OSError:
         pass
-    return path.with_name(_SECRET_NAME)
+    return path.with_name("notify-secrets.json")
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -124,10 +119,7 @@ def load_config(path: Path) -> dict[str, Any]:
     # Build fresh containers (never alias _DEFAULT's dict/list) and shallow-merge
     # the settings sections so newly-added default keys appear for old files.
     email = {**_DEFAULT["email"], **(stored.get("email") or {})}
-    secret = read_json(secret_file(path))
-    if isinstance(secret, dict) and "email_password" in secret:
-        email["password"] = str(secret["email_password"] or "")
-    # else: a notify.json from before the split, still holding its password
+    email["password"] = ""  # from `password`, only where a message is sent
     return {
         "email": email,
         "ntfy": {**_DEFAULT["ntfy"], **(stored.get("ntfy") or {})},
@@ -135,34 +127,61 @@ def load_config(path: Path) -> dict[str, Any]:
     }
 
 
-def _replace(path: Path, payload: dict[str, Any]) -> None:
-    files.write_json(path, payload, indent=2)
-
-
 def save_config(path: Path, cfg: dict[str, Any]) -> None:
-    """Write notify.json without the email password, and the password to
-    `secret_file` (first, so a crash between the two never loses it)."""
-    email = dict(cfg.get("email") or {})
-    password = str(email.pop("password", "") or "")
-    secret = secret_file(path)
-    if password or secret.exists():
-        _replace(secret, {"email_password": password})
-    _replace(path, {**cfg, "email": email})
+    """Write notify.json, which never holds the email password. One an older
+    version left there stays until `move_password_out` has encrypted it."""
+    email = {k: v for k, v in (cfg.get("email") or {}).items() if k != "password"}
+    raw = read_json(path)
+    old = (raw.get("email") or {}).get("password") if isinstance(raw, dict) else None
+    if old:
+        email["password"] = old
+    files.write_json(path, {**cfg, "email": email}, indent=2)
+
+
+def _old_password(path: Path) -> str:
+    """One an older version saved in plain text, wherever it kept it."""
+    secret = read_json(_old_secret_file(path))
+    if isinstance(secret, dict) and "email_password" in secret:
+        return str(secret["email_password"] or "")
+    raw = read_json(path)
+    return str((raw.get("email") or {}).get("password") or "") if isinstance(raw, dict) else ""
+
+
+def password(path: Path) -> str:
+    """The email password. Raises VaultLocked when it cannot be read now."""
+    old = _old_password(path)
+    if old:
+        return old
+    secret = vault.get(_PASSWORD)
+    return secret.reveal() if secret else ""
 
 
 def move_password_out(path: Path) -> bool:
-    """Take a password still stored in notify.json out of it. True if one was.
+    """Encrypt a password an older version kept in plain text. True if one was.
 
-    Run at startup, so an install from before the split stops keeping the
-    password in its (possibly synced) records folder.
+    It is in the vault, and read back, before it leaves the old place.
     """
-    raw = read_json(path)
-    email = raw.get("email") if isinstance(raw, dict) else None
-    if not (isinstance(email, dict) and email.get("password")):
-        return False
     with _CFG_LOCK:
-        save_config(path, load_config(path))
-    return True
+        old = _old_password(path)
+        if old:
+            vault.put(_PASSWORD, old)
+            _forget_old_password(path)
+        return bool(old)
+
+
+def _forget_old_password(path: Path) -> None:
+    raw = read_json(path)
+    if isinstance(raw, dict) and (raw.get("email") or {}).pop("password", None):
+        files.write_json(path, raw, indent=2)
+    _old_secret_file(path).unlink(missing_ok=True)
+
+
+def _sendable(path: Path) -> dict[str, Any]:
+    """The config with everything a message needs. Raises VaultLocked."""
+    cfg = load_config(path)
+    if cfg["email"].get("enabled"):
+        cfg["email"]["password"] = password(path)
+    return cfg
 
 
 # ---- notification log ---------------------------------------------------------
@@ -763,10 +782,16 @@ def evaluate_and_notify(path: Path, data_dir: Path) -> dict[str, Any]:
     """
     if not path.exists():
         return {"sent": 0, "checked": 0}
-    cfg = load_config(path)
-    alarms = cfg.get("alarms", [])
+    alarms = load_config(path)["alarms"]
     if not alarms:
         return {"sent": 0, "checked": 0}
+    try:
+        cfg = _sendable(path)
+    except vault.VaultLocked as exc:
+        # The trades are saved but not marked as seen, so the next run with the
+        # password sends these alerts.
+        return {"sent": 0, "checked": len(alarms), "errors": [f"No alerts sent yet. {exc}"]}
+    alarms = cfg["alarms"]
 
     every = load_all_records(data_dir)
     if not every:
@@ -879,7 +904,10 @@ def public_config(path: Path) -> dict[str, Any]:
     """
     cfg = load_config(path)
     email = dict(cfg["email"])
-    email["password"] = _MASK if email.get("password") else ""
+    try:
+        email["password"] = _MASK if password(path) else ""
+    except vault.VaultLocked:
+        email["password"] = _MASK
     return {
         "email": email,
         "ntfy": cfg["ntfy"],
@@ -893,15 +921,20 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> None:
     with _CFG_LOCK:
         cfg = load_config(path)
         email = {**cfg["email"], **(incoming.get("email") or {})}
-        if email.get("password") == _MASK:
-            email["password"] = cfg["email"].get("password", "")
+        new = (incoming.get("email") or {}).get("password")
+        if new is not None and new != _MASK:
+            if new:
+                vault.put(_PASSWORD, str(new))
+            else:
+                vault.delete(_PASSWORD)
+            _forget_old_password(path)
         cfg["email"] = email
         cfg["ntfy"] = {**cfg["ntfy"], **(incoming.get("ntfy") or {})}
         save_config(path, cfg)
 
 
 def send_test(path: Path) -> tuple[bool, str]:
-    cfg = load_config(path)
+    cfg = _sendable(path)
     lines = ["Test alert — notifications are working."]
     label = "Test"
     log_path = _log_file(path)

@@ -107,7 +107,7 @@ saved from it still show.)
 |---|---|---|
 | **Covers** | *Every* Canadian filing, incl. TSX-V and CSE micro-caps | *Every* US Form 4 (buys, sales, grants, exercises) |
 | **Speed** | Drives a minimized browser; may ask you to solve a CAPTCHA once | Automatic, unattended; ~3 min for a first fetch, seconds after |
-| **Needs** | Nothing | A contact email in `.env` (`INSIGHT_SEC_CONTACT`); no account, no key |
+| **Needs** | Nothing | A contact email, under **Settings ▸ Data sources**; no account, no key |
 | **Use it** | **↻ Fetch all**, or `insight-scrape --source sedi` | **↻ Fetch all**, or `insight-scrape` |
 
 The SEC asks every automated client to name a contact email, so it can ask a

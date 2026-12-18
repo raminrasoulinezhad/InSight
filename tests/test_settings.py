@@ -27,6 +27,7 @@ class TestLoad:
             "auto_light": settings.DEFAULT_AUTO_LIGHT,
             "interview_engine": "free",
             "claude_model": "sonnet",
+            "sec_contact": "",
         }
 
     def test_corrupt_file_gives_defaults_instead_of_raising(self, tmp_path: Path):
@@ -210,3 +211,17 @@ class TestInterviewEngine:
 
         assert settings.ENGINES == interviews.ENGINES
         assert settings.CLAUDE_MODELS == claude_code.MODELS
+
+
+class TestSecContact:
+    def test_it_is_kept_when_another_preference_changes(self, tmp_path: Path):
+        p = tmp_path / "s.json"
+        assert settings.save_settings(p, {"sec_contact": "me@example.com"})[0]
+        assert settings.save_settings(p, {"theme": "lemon"})[0]
+        assert settings.load_settings(p)["sec_contact"] == "me@example.com"
+        assert settings.save_settings(p, {"sec_contact": ""})[0]
+        assert settings.load_settings(p)["sec_contact"] == ""
+
+    def test_it_cannot_add_a_request_header(self, tmp_path: Path):
+        for bad in ("me", "a@b\nX-Evil: 1", "a@b c", 5, "a@b\n"):
+            assert not settings.save_settings(tmp_path / "s.json", {"sec_contact": bad})[0]

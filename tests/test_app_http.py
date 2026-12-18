@@ -1071,7 +1071,10 @@ class TestOneFetchButtonForBothSources:
         by = {c["source"]: c for c in calls}
         assert set(by) == {"sedi", "people"}
         assert by["sedi"]["tickers"] == ["ABC"], "SEDI is Canada-only"
-        assert "SEC EDGAR failed (skipped: set INSIGHT_SEC_CONTACT in .env)" in state["message"]
+        assert (
+            "SEC EDGAR failed (skipped: add a contact email in Settings, Data sources)"
+            in state["message"]
+        )
         rows = {p["name"]: p for p in state["phases"]}
         assert rows["SEC EDGAR"]["state"] == "skipped"
         assert rows["SEDI"]["state"] == "done"

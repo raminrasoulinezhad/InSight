@@ -123,6 +123,7 @@ async function loadTheme(){
     for (const k of ["theme", "auto_dark", "auto_light"]) if (d[k]) patch[k] = d[k];
     if (typeof d.auto === "boolean") patch.auto = d.auto;
     applyThemeCfg(patch, {persist:false});
+    STATE.secContact = d.sec_contact || "";
     if (d.interview_engine) STATE.ivEngine = {
       interview_engine: d.interview_engine, claude_model: d.claude_model || "sonnet"};
   } catch(e){ /* keep whatever localStorage already painted */ }
@@ -426,8 +427,8 @@ function aiPage(){
   return `
     <p class="settings-hint">Interview analysis sends the transcript to each
       provider you tick, in order, and uses the first one that answers. A key
-      you save here stays on this computer. It is not copied into the records
-      folder. Leave the box empty to keep the key already saved.</p>
+      you save here is encrypted and stays on this computer. Leave the box empty to keep the key already saved.</p>
+    ${a.locked ? `<p class="settings-hint">⚠ ${esc(a.locked)}</p>` : ""}
     ${tokensPanel(a.tokens)}
     ${rows}
     <div class="panel">
@@ -455,12 +456,36 @@ async function postAi(body){
   if (settingsOpen() && STATE.settingsPage === "ai") renderSettings();
 }
 
+function sourcesPage(){
+  return `
+    <p class="settings-hint">US companies come from SEC EDGAR, which asks every
+      program for a contact email. InSight sends it only to the SEC. There is no
+      account and no key. Leave it empty to use the one in .env, if you have one.</p>
+    <div class="panel">
+      <div class="frow"><label for="sec-contact">Contact email</label>
+        <input type="email" id="sec-contact" value="${esc(STATE.secContact || "")}"></div>
+      <div class="frow"><button class="btn" type="button" id="sec-save">Save</button></div>
+    </div>`;
+}
+
+async function saveSecContact(){
+  const value = document.getElementById("sec-contact").value.trim();
+  try {
+    const d = await (await fetch("/api/settings", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({sec_contact: value})})).json();
+    if (d.saved) STATE.secContact = value;
+    toast(d.msg || "Could not save.");
+  } catch(e){ toast("Could not save: " + e.message); }
+}
+
 function renderSettings(){
   const pane = document.getElementById("settings-pane");
   pane.innerHTML = STATE.settingsPage === "notify" ? notifyPage()
     : STATE.settingsPage === "startup" ? startupPage()
     : STATE.settingsPage === "storage" ? storagePage()
     : STATE.settingsPage === "ai" ? aiPage()
+    : STATE.settingsPage === "sources" ? sourcesPage()
     : themePage();
   document.querySelectorAll("#settings-nav button").forEach(b =>
     b.classList.toggle("active", b.dataset.page === STATE.settingsPage));
@@ -468,6 +493,8 @@ function renderSettings(){
     document.getElementById("notify-save").addEventListener("click", saveNotifySettings);
     document.getElementById("notify-test").addEventListener("click", sendNotifyTest);
   }
+  if (STATE.settingsPage === "sources")
+    document.getElementById("sec-save").addEventListener("click", saveSecContact);
 }
 
 const FOCUSABLE =

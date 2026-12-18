@@ -18,7 +18,7 @@ from typing import ClassVar
 
 import pytest
 
-from insight import aggregate, edgar, notify
+from insight import aggregate, edgar, notify, paths, settings
 
 FORM4 = """<?xml version="1.0"?>
 <ownershipDocument>
@@ -346,6 +346,16 @@ class TestAlongsideTheOtherSources:
         assert edgar.contact(env) == "file@example.com"
         monkeypatch.setenv("INSIGHT_SEC_CONTACT", "env@example.com")
         assert edgar.contact(env) == "env@example.com"
+        monkeypatch.setattr(paths, "settings_file", lambda: tmp_path / "settings.json")
+        settings.save_settings(tmp_path / "settings.json", {"sec_contact": "typed@example.com"})
+        assert edgar.contact(env) == "typed@example.com"
+
+    def test_the_apps_own_folder_may_hold_the_env_file(self, tmp_path: Path, monkeypatch):
+        """An installed app has no repo folder to put one in."""
+        monkeypatch.delenv("INSIGHT_SEC_CONTACT", raising=False)
+        monkeypatch.setattr(paths, "local_dir", lambda: tmp_path)
+        (tmp_path / ".env").write_text("INSIGHT_SEC_CONTACT=own@example.com\n")
+        assert edgar.contact() == "own@example.com"
 
 
 class TestCompaniesListedInBothCountries:

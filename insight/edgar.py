@@ -10,7 +10,7 @@ Every US insider trade is filed with the SEC as a Form 4, as XML, on a free
 public API. Unlike SEDI there is no CAPTCHA, no bot wall, no account and no
 key. The SEC asks two things of an automated client: name itself with a
 contact email in the User-Agent, and stay under 10 requests a second. The
-contact lives in `.env` as INSIGHT_SEC_CONTACT (never in the repo), and this
+contact is typed in Settings, or in `.env` as INSIGHT_SEC_CONTACT (never in the repo), and this
 client holds itself to 5 a second. See docs/us-insider-data-research.md for the
 evaluation behind this module.
 
@@ -47,12 +47,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import files
+from . import files, paths, settings
 from .models import InsiderTransaction
 
 # ---- configuration ---------------------------------------------------------------
 
-_REPO_ENV = Path(__file__).resolve().parent.parent / ".env"
 _MAX_PER_SECOND = 5.0  # the SEC's ceiling is 10; half of it is a comfortable margin
 
 US_EXCHANGES = frozenset(
@@ -67,14 +66,14 @@ class EdgarNotConfigured(RuntimeError):
     """No contact email, so the SEC would refuse every request."""
 
 
-def contact(env_path: Path = _REPO_ENV) -> str:
-    """The contact email for the User-Agent: the environment, else `.env`."""
-    value = os.environ.get("INSIGHT_SEC_CONTACT", "").strip()
-    if not value:
-        from .llm import load_dotenv  # the same tiny .env reader the LLM router uses
+def contact(env_path: Path | None = None) -> str:
+    """The contact email for the User-Agent: the one typed in Settings, else the
+    environment, else `.env`."""
+    from .llm import load_env  # the same tiny .env reader the LLM router uses
 
-        value = load_dotenv(env_path).get("INSIGHT_SEC_CONTACT", "").strip()
-    return value
+    typed = str(settings.load_settings(paths.settings_file())["sec_contact"])
+    value = typed or os.environ.get("INSIGHT_SEC_CONTACT", "")
+    return (value or load_env(env_path).get("INSIGHT_SEC_CONTACT", "")).strip()
 
 
 def is_us(target: dict[str, Any]) -> bool:
@@ -366,7 +365,7 @@ class EdgarClient:
     ) -> None:
         if not contact_email:
             raise EdgarNotConfigured(
-                "the SEC needs a contact email: set INSIGHT_SEC_CONTACT in .env"
+                "the SEC needs a contact email: add one in Settings, Data sources"
             )
         self._ua = f"InSight personal research {contact_email}"
         self._cache = cache_dir

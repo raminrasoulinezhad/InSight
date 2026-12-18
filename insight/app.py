@@ -26,12 +26,11 @@ refresh; reload the page to see updates.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import sys
 import threading
 import webbrowser
 
-from . import __version__, files, instance, notify, paths, storage, window
+from . import __version__, ai, files, instance, notify, paths, storage, vault, window
 from .web.server import Server
 
 
@@ -95,11 +94,13 @@ def _serve(args: argparse.Namespace) -> int:
     # Files from before 0.5 could be read by other users of this computer.
     for name in paths.RECORD_NAMES:
         files.make_private(paths.app_dir() / name)
-    # An install from before the split kept the email password in notify.json,
-    # which moves with the records (often into a synced folder).
-    with contextlib.suppress(Exception):
-        if notify.move_password_out(paths.notify_file()):
-            print("Moved the email password out of notify.json, to this computer only.")
+    # Versions before 0.5 kept these in plain text. Left there, and still used,
+    # when there is nowhere to put the encryption key.
+    try:
+        if notify.move_password_out(paths.notify_file()) | ai.move_keys_out():
+            print("Encrypted the saved passwords and keys.")
+    except vault.VaultLocked as exc:
+        print(exc, file=sys.stderr)
 
     server = Server(args.host, args.port)
     if not server.start():

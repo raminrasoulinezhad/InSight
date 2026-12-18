@@ -23,6 +23,7 @@ The UI test suite asserts the two lists match.
 
 from __future__ import annotations
 
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,9 @@ CLAUDE_MODELS = ("sonnet", "opus", "haiku")
 DEFAULT_THEME = "dark"
 DEFAULT_AUTO_DARK = "dark"
 DEFAULT_AUTO_LIGHT = "light"
+
+# Goes into a request header, so no spaces or line breaks. Blank clears it.
+_CONTACT = re.compile(r"([^\s@]+@[^\s@]+)?", re.ASCII)
 
 # Same reasoning as notes.py: read-modify-write from a threaded server.
 _WRITE_LOCK = threading.Lock()
@@ -75,6 +79,8 @@ def load_settings(path: Path) -> dict[str, Any]:
         "auto_light": pick("auto_light", LIGHT_THEMES, DEFAULT_AUTO_LIGHT),
         "interview_engine": pick("interview_engine", ENGINES, "free"),
         "claude_model": pick("claude_model", CLAUDE_MODELS, "sonnet"),
+        # The email the SEC asks every program to give it. Blank: from `.env`.
+        "sec_contact": str(raw.get("sec_contact") or ""),
     }
 
 
@@ -106,6 +112,10 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> tuple[bool, str]:
     if auto is not None and not isinstance(auto, bool):
         return False, "'auto' must be true or false."
 
+    contact = incoming.get("sec_contact")
+    if contact is not None and not (isinstance(contact, str) and _CONTACT.fullmatch(contact)):
+        return False, "That is not an email address."
+
     with _WRITE_LOCK:
         current = load_settings(path)
         for key, _allowed in fields:
@@ -113,6 +123,8 @@ def save_settings(path: Path, incoming: dict[str, Any]) -> tuple[bool, str]:
                 current[key] = incoming[key]
         if auto is not None:
             current["auto"] = auto
+        if contact is not None:
+            current["sec_contact"] = contact
         _write(path, current)
     return True, "Saved."
 

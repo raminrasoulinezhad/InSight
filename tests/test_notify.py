@@ -9,7 +9,11 @@
 import json
 from datetime import date, timedelta
 
-from insight import notify
+import keyring
+import pytest
+from keyring.backends.fail import Keyring
+
+from insight import notify, vault
 
 
 def days_ago(n: int) -> str:
@@ -373,23 +377,18 @@ class TestTheVerbIsEmphasised:
 
     def test_public_config_masks_password(self, tmp_path):
         p = tmp_path / "notify.json"
-        cfg = notify.load_config(p)
-        cfg["email"]["password"] = "supersecret"
-        notify.save_config(p, cfg)
+        notify.save_settings(p, {"email": {"password": "supersecret"}})
         pub = notify.public_config(p)
         assert pub["email"]["password"] == notify._MASK
         assert "supersecret" not in json.dumps(pub)
 
     def test_save_settings_keeps_password_on_mask(self, tmp_path):
         p = tmp_path / "notify.json"
-        cfg = notify.load_config(p)
-        cfg["email"]["password"] = "keepme"
-        notify.save_config(p, cfg)
+        notify.save_settings(p, {"email": {"password": "keepme"}})
         # UI sends back the mask (user didn't change the password)
         notify.save_settings(p, {"email": {"password": notify._MASK, "to": "me@x.com"}})
-        after = notify.load_config(p)["email"]
-        assert after["password"] == "keepme"
-        assert after["to"] == "me@x.com"
+        assert notify.password(p) == "keepme"
+        assert notify.load_config(p)["email"]["to"] == "me@x.com"
 
     def test_send_test_no_channel(self, tmp_path):
         p = tmp_path / "notify.json"
@@ -603,35 +602,37 @@ class TestNotifyJsonIsNeverLost:
         assert {a["ticker"] for a in notify.load_config(p)["alarms"]} == {"ATH", "XYZ"}
 
 
-class TestThePasswordStaysOffTheRecords:
-    """notify.json moves with the records, often into a synced folder, so the
-    email password is kept apart from it."""
+class TestThePasswordIsEncrypted:
+    """notify.json moves with the records, often into a synced folder."""
 
-    def cfg(self, p, password="s3cret"):
-        cfg = notify.load_config(p)
-        cfg["email"]["password"] = password
-        cfg["email"]["to"] = "me@x.com"
-        return cfg
+    def save(self, p, password="s3cret-mail"):
+        notify.save_settings(
+            p, {"email": {"password": password, "enabled": True, "username": "u", "to": "t"}}
+        )
 
-    def test_notify_json_never_holds_the_password(self, tmp_path):
+    def test_no_file_holds_it(self, tmp_path):
         p = tmp_path / "notify.json"
-        notify.save_config(p, self.cfg(p))
-        assert "s3cret" not in p.read_text()
-        assert notify.load_config(p)["email"]["password"] == "s3cret"
-        assert notify.load_config(p)["email"]["to"] == "me@x.com"
+        self.save(p)
+        assert not any("s3cret" in f.read_text() for f in tmp_path.iterdir() if f.is_file())
+        assert notify.password(p) == "s3cret-mail"
+        assert notify.load_config(p)["email"]["to"] == "t"
 
-    def test_the_secret_file_is_readable_only_by_this_user(self, tmp_path):
-        import os
-        import sys
-
+    def test_clearing_it(self, tmp_path):
         p = tmp_path / "notify.json"
-        notify.save_config(p, self.cfg(p))
-        if sys.platform != "win32":
-            assert os.stat(notify.secret_file(p)).st_mode & 0o077 == 0
+        self.save(p)
+        self.save(p, "")
+        assert notify.password(p) == ""
 
-    def test_a_synced_records_folder_keeps_the_password_on_this_machine(
-        self, tmp_path, monkeypatch
-    ):
+    def test_a_password_in_notify_json_is_moved_out(self, tmp_path):
+        p = tmp_path / "notify.json"
+        p.write_text(json.dumps({"email": {"password": "old-mail", "to": "a@b.c"}, "alarms": []}))
+        assert notify.move_password_out(p) is True
+        assert "old-mail" not in p.read_text()
+        assert notify.password(p) == "old-mail"
+        assert notify.load_config(p)["email"]["to"] == "a@b.c"
+        assert notify.move_password_out(p) is False
+
+    def test_a_password_in_its_own_plain_file_is_moved_out(self, tmp_path, monkeypatch):
         from insight import paths
 
         synced, local = tmp_path / "MEGA", tmp_path / "local"
@@ -640,21 +641,39 @@ class TestThePasswordStaysOffTheRecords:
         monkeypatch.setattr(paths, "app_dir", lambda: synced)
         monkeypatch.setattr(paths, "local_dir", lambda: local)
         p = synced / "notify.json"
-        notify.save_config(p, self.cfg(p))
-        assert notify.secret_file(p) == local / "notify-secrets.json"
-        assert not any("s3cret" in f.read_text() for f in synced.iterdir())
-        assert notify.load_config(p)["email"]["password"] == "s3cret"
-
-    def test_an_old_file_has_its_password_moved_out(self, tmp_path):
-        p = tmp_path / "notify.json"
-        p.write_text(json.dumps({"email": {"password": "old", "to": "a@b.c"}, "alarms": []}))
+        p.write_text('{"alarms": []}')
+        (local / "notify-secrets.json").write_text('{"email_password": "old-mail"}')
         assert notify.move_password_out(p) is True
-        assert "old" not in p.read_text()
-        assert notify.load_config(p)["email"]["password"] == "old"
-        assert notify.move_password_out(p) is False  # nothing left to move
+        assert not (local / "notify-secrets.json").exists()
+        assert notify.password(p) == "old-mail"
 
-    def test_clearing_the_password_clears_the_secret_too(self, tmp_path):
+    def test_without_a_keychain_the_old_one_stays_and_works(self, tmp_path):
+        keyring.set_keyring(Keyring())
         p = tmp_path / "notify.json"
-        notify.save_config(p, self.cfg(p))
-        notify.save_config(p, self.cfg(p, password=""))
-        assert notify.load_config(p)["email"]["password"] == ""
+        p.write_text(json.dumps({"email": {"password": "old-mail"}, "alarms": []}))
+        with pytest.raises(vault.VaultLocked):
+            notify.move_password_out(p)
+        notify.save_config(p, notify.load_config(p))  # an alarm was added, say
+        assert notify.password(p) == "old-mail"
+
+    def test_a_locked_keychain_delays_alerts_and_loses_none(self, tmp_path, monkeypatch, keychain):
+        sent = []
+        monkeypatch.setattr(notify, "send_email", lambda cfg, *a: sent.append(cfg["password"]))
+        data = tmp_path / "data"
+        data.mkdir()
+        write_snapshot(data, "2026-06-30", [])
+        p = tmp_path / "notify.json"
+        self.save(p)
+        notify.add_alarm(p, {"type": "company", "exchange": "TSE", "ticker": "ATH"}, data)
+        write_snapshot(data, "2026-07-01", [rec("ATH", "Insider B", d=days_ago(5))])
+        before = p.read_text()
+
+        vault._keys.clear()
+        keyring.set_keyring(Keyring())
+        res = notify.evaluate_and_notify(p, data)
+        assert res["sent"] == 0 and "keychain" in res["errors"][0]
+        assert sent == [] and p.read_text() == before
+
+        keyring.set_keyring(keychain)
+        assert notify.evaluate_and_notify(p, data)["sent"] == 1
+        assert sent == ["s3cret-mail"]

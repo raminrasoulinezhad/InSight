@@ -68,6 +68,6 @@ def change(body: Change) -> JSONResponse:
             code = 200 if ok else 400
         return reply(code, ok=ok, msg=msg, **_view())
     except edgar.EdgarNotConfigured:
-        return reply(400, ok=False, msg="Set INSIGHT_SEC_CONTACT in .env first.")
+        return reply(400, ok=False, msg="Add a contact email in Settings, Data sources first.")
     except Exception as e:
         return reply(400, ok=False, msg=errors.report(e))

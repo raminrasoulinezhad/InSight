@@ -458,7 +458,7 @@ test("card text is escaped", () => {
 
 /* ---- settings dialog layout ---------------------------------------------- */
 
-test("the dialog's pages are Appearance, Notifications, Startup, Storage and AI", () => {
+test("the dialog's pages are Appearance, Notifications, Startup, Storage, Data sources and AI", () => {
   const nav = html.match(/<nav class="settings-nav"[\s\S]*?<\/nav>/)[0];
   const pages = [...nav.matchAll(/data-page="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(pages, [
@@ -466,6 +466,7 @@ test("the dialog's pages are Appearance, Notifications, Startup, Storage and AI"
     ["notify", "Notifications"],
     ["startup", "Startup"],
     ["storage", "Storage"],
+    ["sources", "Data sources"],
     ["ai", "AI"],
   ]);
 });
