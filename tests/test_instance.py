@@ -180,11 +180,28 @@ class TestClaim:
 def test_an_older_server_is_opened_with_a_note(home: Path, monkeypatch: pytest.MonkeyPatch):
     opened: list[str] = []
     monkeypatch.setattr(app.webbrowser, "open", opened.append)
+    monkeypatch.setattr(app.window, "doorway", lambda url: url)
     for version in ("0.0.1", __version__):
         running = instance.Running("http://127.0.0.1:9/", version)
         monkeypatch.setattr(instance, "claim", lambda running=running: running)
         assert app.main([]) == 0
     assert opened == ["http://127.0.0.1:9/?updated=1", "http://127.0.0.1:9/"]
+
+
+def test_each_start_has_an_address_of_its_own(monkeypatch: pytest.MonkeyPatch):
+    # A service worker another program left in the browser for a fixed address would
+    # sit between the page and InSight, and read the session.
+    asked: list[int] = []
+    monkeypatch.setattr(instance, "claim", lambda: object())
+    monkeypatch.setattr(app, "_serve", lambda args: asked.append(args.port) or 0)
+    assert app.main([]) == 0
+    assert asked == [0]
+    first, second = Server(asked[0]), Server(asked[0])
+    try:
+        assert first.url != second.url
+    finally:
+        first._sock.close()
+        second._sock.close()
 
 
 def test_a_busy_port_is_never_shared():

@@ -307,6 +307,20 @@ def test_a_password_in_plain_text_is_never_copied_to_a_chosen_folder(home: Path)
     assert storage.relocate(dest)["ok"]
 
 
+def test_an_unfinished_move_is_not_resumed_with_a_readable_password(home: Path, monkeypatch):
+    _seed()
+    dest = _mega(home)
+    with monkeypatch.context() as broken:
+        broken.setattr(storage, "_assert_match", lambda *_: (_ for _ in ()).throw(OSError("cut")))
+        with pytest.raises(storage.StorageError):
+            storage.relocate(dest)
+    record = paths.local_dir() / "notify.json"
+    record.write_text('{"email": {"password": "old-mail-word"}}', encoding="utf-8")
+    with pytest.raises(storage.StorageError, match="passphrase"):
+        storage.resume()
+    assert not (dest / "notify.json").exists()
+
+
 @pytest.mark.parametrize("phase", ["copy", "switch"])
 def test_secrets_are_encrypted_around_an_unfinished_move(home: Path, monkeypatch, phase) -> None:
     import argparse

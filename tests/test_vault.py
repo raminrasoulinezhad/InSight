@@ -219,6 +219,8 @@ def test_copies_made_before_encryption_lose_the_secrets(tmp_path, monkeypatch):
     (home / "notify.json").write_text('{"email": {"password": "old-mail-word"}, "alarms": []}')
     backup = backups / "1" / "notify.json"
     backup.write_text('{"email": {"password": "old-mail-word", "to": "a@example.com"}}')
+    earlier = backups / "1" / "notify-secrets.json"
+    earlier.write_text('{"email_password": "one before \\" that"}')
     aside = home / "notify.json.unreadable-20260101T000000"
     aside.write_text('{"email": {"password": "old-mail-word", <<<< sync conflict')
     notes = home / "notes.json.unreadable-20260101T000000"
@@ -226,5 +228,6 @@ def test_copies_made_before_encryption_lose_the_secrets(tmp_path, monkeypatch):
 
     assert vault.move_old_secrets()
     assert backup.read_text() == '{"email": {"password": "", "to": "a@example.com"}}'
+    assert earlier.read_text() == '{"email_password": ""}'
     assert aside.read_text() == '{"email": {"password": "", <<<< sync conflict'
     assert notes.read_text() == "{ my notes"

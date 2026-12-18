@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import socket
 import struct
+import sys
 from pathlib import Path
 
 _TABLES = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
@@ -31,7 +32,7 @@ def _as_listed(address: tuple[str, int]) -> set[str]:
 
 def is_someone_else(client: tuple[str, int], server: tuple[str, int]) -> bool:
     """True when `client` belongs to another user, or is in neither table."""
-    if not _TABLES[0].exists():
+    if sys.platform == "win32" or not _TABLES[0].exists():
         return False
     theirs, ours = _as_listed(client), _as_listed(server)
     for table in _TABLES:
@@ -42,5 +43,5 @@ def is_someone_else(client: tuple[str, int], server: tuple[str, int]) -> bool:
         for line in lines:
             column = line.split()
             if column[1] in theirs and column[2] in ours:
-                return int(column[7]) != os.getuid()
+                return column[7] != str(os.getuid())
     return True

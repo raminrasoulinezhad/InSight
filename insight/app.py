@@ -13,7 +13,7 @@ grouped by watchlist company, each showing its individual insider transactions
 which side, and for how much.
 
 Usage (installed via `uv tool install`, or `uv run insight` from a checkout):
-    insight                 # serve on http://127.0.0.1:8765 + open browser
+    insight                 # serve on a free port of 127.0.0.1 + open browser
     insight --window        # open as a standalone desktop window (chromeless)
     insight --port 9000
     insight --no-browser    # don't auto-open a browser
@@ -74,7 +74,13 @@ def _recover(new_passphrase: bool) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="InSight insider-transaction app.")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument(
+        "--port",
+        type=int,
+        default=0,
+        help="always use this port. Without it each start takes a new one, which is safer: a page "
+        "another program once served on a port can stay in the browser and read what comes there",
+    )
     ap.add_argument(
         "--window",
         action="store_true",
@@ -148,15 +154,9 @@ def _serve(args: argparse.Namespace) -> int:
         return 1
     instance.publish(server.url)
     print(f"InSight app serving at {server.url}")
-    if server.moved:
-        print(
-            f"Another program is using port {args.port}. Old tabs and bookmarks lead to it: "
-            "do not type your passphrase there.",
-            file=sys.stderr,
-        )
 
     def entry(seconds: float = auth.TICKET_SECONDS) -> str:
-        return f"{server.url}?ticket={auth.new_ticket(seconds)}" + "&moved=1" * server.moved
+        return f"{server.url}?ticket={auth.new_ticket(seconds)}"
 
     chrome = window.find_chrome() if args.window else None
     if args.window and not chrome:

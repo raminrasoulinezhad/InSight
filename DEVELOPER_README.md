@@ -712,9 +712,9 @@ shows buy/sell/total counts, shares and dollars, a buy↔sell ratio bar, and who
 traded (name, role, individual/institution/buyback badge).
 
 ```bash
-insight              # serve on http://127.0.0.1:8765 + open a browser
+insight              # serve on a free port of 127.0.0.1 + open a browser
 insight --window     # chromeless desktop window
-insight --port 9000
+insight --port 9000  # a fixed address; see "Who gets in" before relying on one
 insight --no-browser # headless box: open the URL yourself
 ```
 
@@ -765,7 +765,9 @@ all. A change must also carry `Origin` (a browser always sends it) or `X-InSight
 3. The server swaps the ticket for a session in two halves: an `HttpOnly`,
    `SameSite=Strict` cookie, and a key the page keeps in `localStorage` and sends as
    `X-InSight-Key`. A browser sends a cookie to every port of 127.0.0.1, so another
-   program's server can collect it; it cannot read the key. Data needs both. With a
+   program's server can collect it; it cannot read the key. Each start takes a new
+   port for the same reason: a service worker another program once left in the browser
+   for a fixed address would see both. Data needs both. With a
    passphrase set, the sign-in page gives them out instead, unless "ask" is off.
 
 Wrong passphrases make the next try wait, up to a minute. A browser that was opened

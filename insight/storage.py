@@ -126,12 +126,8 @@ def relocate(dest: Path | None) -> dict[str, Any]:
             where = "this computer" if dest is None else str(_resolve_target(dest))
             return status(f"Records are already kept in {where}.")
         target = _resolve_target(dest)
-        if dest is not None and notify.has_old_password(paths.notify_file()):
-            raise StorageError(
-                "Your email password is still saved unencrypted, and would be copied to that "
-                "folder. Set a passphrase in Settings, Security first. Nothing was moved."
-            )
         source = paths.app_dir().resolve()
+        _refuse_a_readable_password(source, target)
         if not source.is_dir():
             raise StorageError(
                 f"The current folder is missing ({source}). Nothing was moved. "
@@ -267,10 +263,19 @@ def _fmt(n: int) -> str:
     return f"{n} B"
 
 
+def _refuse_a_readable_password(source: Path, dest: Path) -> None:
+    if not _is_local(dest) and notify.has_old_password(source / paths.notify_file().name):
+        raise StorageError(
+            "Your email password is still saved unencrypted, and would be copied to that "
+            "folder. Set a passphrase in Settings, Security first. Nothing was moved."
+        )
+
+
 def _run(job: Job) -> dict[str, Any]:
     lock = _acquire_lock()
     try:
         if job["phase"] in _PHASES_BEFORE_SWITCH:
+            _refuse_a_readable_password(Path(job["source"]), Path(job["dest"]))
             _set_phase(job, "backup")
             backup = Path(job["backup"])
             backup.mkdir(parents=True, exist_ok=True)

@@ -305,15 +305,11 @@ async function resumeRefresh(){
 }
 
 // A launch that found an older InSight still running opens it with ?updated=1.
-// ?moved=1 means another program has InSight's usual address. Dropped from the
-// address bar, so a reload after the restart does not repeat either.
+// Dropped from the address, so a reload after the restart does not repeat it.
 function showUpdated(search){
-  const asked = new URLSearchParams(search);
-  if (!asked.has("updated") && !asked.has("moved")) return;
-  document.getElementById("updated").textContent = asked.has("updated")
-    ? "InSight was updated. Restart to finish: close all its windows, then open it again."
-    : "Another program is using InSight's usual address, so old tabs and bookmarks lead to it. "
-      + "Do not type your passphrase there.";
+  if (!new URLSearchParams(search).has("updated")) return;
+  document.getElementById("updated").textContent =
+    "InSight was updated. Restart to finish: close all its windows, then open it again.";
   history.replaceState(null, "", "/");
 }
 

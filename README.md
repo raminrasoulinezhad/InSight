@@ -298,8 +298,8 @@ insight-scrape --prune-browser-cache  # clear the browser caches
 
 ## Who can open it
 
-InSight opens from its icon, or with the `insight` command. Typing its address into a
-browser shows a sign-in page instead of your data. `insight --no-browser` prints a link
+InSight opens from its icon, or with the `insight` command. Its address changes each
+time it starts, so a bookmark does not work. `insight --no-browser` prints a link
 that works once.
 
 Set a passphrase under **Settings ▸ Security** and InSight asks for it when it opens.

@@ -23,6 +23,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -396,17 +397,22 @@ def move_old_secrets() -> bool:
 
 def _blank_old_copies() -> None:
     """Take the secrets out of copies made before they were encrypted: the backups
-    of a move, and files set aside as unreadable. Nothing else in them changes."""
+    of a move, and files set aside as unreadable. Nothing else in them changes, and
+    only a kind of secret that is in the vault now is taken out."""
     with _lock:
-        known = [json.dumps(value).encode() for value in _load().values() if len(value) >= 6]
-    folders = (paths.local_dir(), paths.app_dir())
-    copies = [p for folder in folders for p in folder.glob("*.unreadable-*") if p.is_file()]
-    for name in ("notify*.json*", "ai.json*"):
-        copies += [p for p in paths.backup_root().glob(f"*/{name}") if p.is_file()]
-    for path in copies:
-        with contextlib.suppress(OSError):  # the next start tries again
-            old = new = path.read_bytes()
-            for value in known:
-                new = new.replace(value, b'""')
-            if new != old:
-                files.write_bytes(path, new)
+        names = _load()
+    for prefix, kind, field in (
+        ("smtp/", "notify", rb'("(?:email_)?password"\s*:\s*)"(?:[^"\\]|\\.)+"'),
+        ("ai/", "ai", rb'("key"\s*:\s*)"(?:[^"\\]|\\.)+"'),
+    ):
+        if not any(name.startswith(prefix) for name in names):
+            continue
+        copies = [*paths.backup_root().glob(f"*/{kind}*.json*")]
+        for folder in {paths.local_dir(), paths.app_dir()}:
+            copies += folder.glob(f"{kind}*.unreadable-*")
+        for path in copies:
+            with contextlib.suppress(OSError):  # the next start tries again
+                old = path.read_bytes()
+                new = re.sub(field, rb'\1""', old)
+                if new != old:
+                    files.write_bytes(path, new)
