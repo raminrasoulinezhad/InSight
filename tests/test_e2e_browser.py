@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from insight import app, jobs, paths
+from insight import app, jobs, paths, refresh
 
 playwright_api = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
 
@@ -323,7 +323,7 @@ class TestTheScrapeProgressBar:
             jobs.job.update(
                 running=False, finished=False, ok=False, message="", done=0, total=0, label=""
             )
-        monkeypatch.setattr(app, "_do_refresh", fake_refresh)
+        monkeypatch.setattr(refresh, "do_refresh", fake_refresh)
         try:
             yield release
         finally:
@@ -384,7 +384,7 @@ class TestFindingAnInsidersCompanies:
         """Replace the browser-driving job with one that publishes a result."""
 
         def fake(name):
-            app._insider_result.update(
+            refresh.insider_result.update(
                 name=name,
                 companies=[
                     {
@@ -413,7 +413,7 @@ class TestFindingAnInsidersCompanies:
 
         with jobs.lock:
             jobs.job.update(running=False, finished=False, ok=False, message="")
-        monkeypatch.setattr(app, "_do_insider_search", fake)
+        monkeypatch.setattr(refresh, "do_insider_search", fake)
 
     def _open(self, page):
         page.click("#tabs button[data-view='insiders']")

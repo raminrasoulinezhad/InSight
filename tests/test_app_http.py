@@ -28,7 +28,7 @@ from typing import ClassVar
 
 import pytest
 
-from insight import __version__, app, interview_jobs, jobs, paths
+from insight import __version__, app, interview_jobs, jobs, paths, refresh
 
 
 def rec(ticker="ABC", name="Jane Doe", d="2026-06-01", shares=100):
@@ -455,14 +455,14 @@ class TestRefresh:
             with jobs.lock:
                 jobs.job.update(running=False, finished=True, ok=True)
 
-        monkeypatch.setattr(app, "_do_refresh", fake_refresh)
+        monkeypatch.setattr(refresh, "do_refresh", fake_refresh)
         status, d = client.post("/api/refresh")
         assert (status, d["started"]) == (202, True)
         assert started.wait(timeout=5), "the job should have been dispatched"
 
     def test_a_second_refresh_while_one_runs_is_a_409(self, client: Client, monkeypatch):
         release = threading.Event()
-        monkeypatch.setattr(app, "_do_refresh", lambda source: release.wait(timeout=5))
+        monkeypatch.setattr(refresh, "do_refresh", lambda source: release.wait(timeout=5))
         assert client.post("/api/refresh")[0] == 202
         try:
             status, d = client.post("/api/refresh")
@@ -548,11 +548,11 @@ class TestSediRefreshWiring:
             batch, "scrape_many", lambda targets, **kw: (kw["scraper_factory"](), {})[1]
         )
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
-        monkeypatch.setattr(app, "_finish_refresh", lambda *a, **k: None)
+        monkeypatch.setattr(refresh, "finish_refresh", lambda *a, **k: None)
 
         with jobs.lock:
             jobs.job["message"] = ""
-        app._do_refresh(source="sedi")
+        refresh.do_refresh(source="sedi")
         # _do_refresh swallows exceptions into job state, so an exploding stub
         # would otherwise look exactly like a pass. ("ok" is no use here —
         # _finish_refresh is what sets it, and it is stubbed.)
@@ -586,7 +586,7 @@ class TestInsiderSearchRoute:
         with jobs.lock:
             jobs.job.update(running=False, finished=False, ok=False, message="")
         # Never launch a browser from a test.
-        monkeypatch.setattr(app, "_do_insider_search", lambda name: None)
+        monkeypatch.setattr(refresh, "do_insider_search", lambda name: None)
 
     def test_a_name_starts_a_job(self, client: Client):
         status, d = client.post("/api/insider-search", {"name": "Sprott"})
@@ -603,7 +603,7 @@ class TestInsiderSearchRoute:
 
     def test_it_will_not_run_alongside_a_refresh(self, client: Client, monkeypatch):
         release = threading.Event()
-        monkeypatch.setattr(app, "_do_refresh", lambda source: release.wait(timeout=5))
+        monkeypatch.setattr(refresh, "do_refresh", lambda source: release.wait(timeout=5))
         assert client.post("/api/refresh")[0] == 202
         try:
             status, d = client.post("/api/insider-search", {"name": "Sprott"})
@@ -614,7 +614,7 @@ class TestInsiderSearchRoute:
                 jobs.job.update(running=False)
 
     def test_the_result_starts_empty_for_a_new_search(self, client: Client):
-        app._insider_result.update(name="Old", companies=[{"issuer_name": "stale"}])
+        refresh.insider_result.update(name="Old", companies=[{"issuer_name": "stale"}])
         client.post("/api/insider-search", {"name": "Sprott"})
         status, d = client.get("/api/insider-search")
         assert status == 200
@@ -622,7 +622,7 @@ class TestInsiderSearchRoute:
 
     def test_the_result_is_readable_after_the_job_ends(self, client: Client):
         # Served separately from the job status so a reload still finds it.
-        app._insider_result.update(
+        refresh.insider_result.update(
             name="Sprott", companies=[{"issuer_name": "West Red Lake", "ticker": "WRLG"}]
         )
         status, d = client.get("/api/insider-search")
@@ -883,7 +883,7 @@ class TestARefreshThatFetchedNothingSaysSo:
     targets: ClassVar = [{"ticker": "A"}, {"ticker": "B"}]
 
     def test_a_stopped_run_is_a_failure_with_its_reason(self):
-        ok, msg = app._refresh_summary(
+        ok, msg = refresh.refresh_summary(
             self.results,
             self.targets,
             {
@@ -900,17 +900,17 @@ class TestARefreshThatFetchedNothingSaysSo:
 
     def test_all_failed_is_a_failure(self):
         out = {"fetched": 0, "failed": 2, "untouched": 0, "stopped": ""}
-        ok, msg = app._refresh_summary(self.results, self.targets, out)
+        ok, msg = refresh.refresh_summary(self.results, self.targets, out)
         assert ok is False and "Nothing fetched" in msg
 
     def test_partial_failure_is_done_but_says_how_many(self):
         out = {"fetched": 1, "failed": 1, "untouched": 0, "stopped": ""}
-        ok, msg = app._refresh_summary(self.results, self.targets, out)
+        ok, msg = refresh.refresh_summary(self.results, self.targets, out)
         assert ok is True and "1 failed" in msg
 
     def test_a_clean_run_reads_as_before(self):
         out = {"fetched": 2, "failed": 0, "untouched": 0, "stopped": ""}
-        ok, msg = app._refresh_summary(self.results, self.targets, out)
+        ok, msg = refresh.refresh_summary(self.results, self.targets, out)
         assert ok is True
         assert msg == "Done — 3 transactions across 2/2 companies."
 
@@ -939,7 +939,7 @@ class TestOneFetchButtonForBothSources:
         monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path / "cache")
         monkeypatch.setattr(paths, "app_dir", lambda: tmp_path)
         monkeypatch.setattr(scrape, "write_outputs", lambda *a, **k: None)
-        monkeypatch.setattr(app, "_fire_alarms", lambda: None)
+        monkeypatch.setattr(refresh, "fire_alarms", lambda: None)
         monkeypatch.setattr(sedi, "SediScraper", lambda **kw: None)
         calls: list[dict] = []
 
@@ -960,8 +960,8 @@ class TestOneFetchButtonForBothSources:
             outcome.update(fetched=2, failed=0, cached=1, untouched=0, stopped="")
             return ["Eric Sprott", "Frank Giustra", "Ross J. Beaty"]
 
-        monkeypatch.setattr(app, "_people_phase", fake_people)
-        monkeypatch.setattr(app, "_suggestion_note", lambda: " 4 companies to consider.")
+        monkeypatch.setattr(refresh, "people_phase", fake_people)
+        monkeypatch.setattr(refresh, "suggestion_note", lambda: " 4 companies to consider.")
 
         from insight import edgar
 
@@ -983,14 +983,14 @@ class TestOneFetchButtonForBothSources:
             outcome.update(fetched=len(us), failed=0, cached=0, untouched=0, stopped="")
             return {}, us
 
-        monkeypatch.setattr(app, "_edgar_phase", fake_edgar)
+        monkeypatch.setattr(refresh, "edgar_phase", fake_edgar)
         # The 13F step would otherwise reach the live SEC site.
         from insight import stakes
 
         monkeypatch.setattr(stakes, "refresh", lambda *a, **k: None)
 
         def go(**kw):
-            app._do_refresh(source="all", **kw)
+            refresh.do_refresh(source="all", **kw)
             return calls, dict(jobs.job)
 
         return go
@@ -1018,7 +1018,7 @@ class TestOneFetchButtonForBothSources:
         calls, _state = run()
         for c in calls:
             assert c.get("force", False) is False
-            assert c["max_age_hours"] == app._FRESH_HOURS
+            assert c["max_age_hours"] == refresh.FRESH_HOURS
 
     def test_a_clean_run_reports_every_source(self, run):
         self.sec_contact = "someone@example.com"
@@ -1044,7 +1044,7 @@ class TestOneFetchButtonForBothSources:
         got = {}
         # The stub must end the job, or every later test inherits a running one.
         monkeypatch.setattr(
-            app, "_do_refresh", lambda s: (got.update(source=s), jobs.job.update(running=False))
+            refresh, "do_refresh", lambda s: (got.update(source=s), jobs.job.update(running=False))
         )
         status, _ = client.post("/api/refresh?source=all")
         assert status == 202
@@ -1127,7 +1127,7 @@ class TestPeoplePhaseOptimizations:
         monkeypatch.setattr(paths, "sedi_history_file", lambda: hist_path)
         monkeypatch.setattr(paths, "sedi_profile_dir", lambda: tmp_path / "profile")
         monkeypatch.setattr(paths, "sedi_debug_dir", lambda: tmp_path / "debug")
-        monkeypatch.setattr(app, "_edgar_session", lambda: None)
+        monkeypatch.setattr(refresh, "edgar_session", lambda: None)
 
         seen_init: list[dict] = []
         seen_full: list[bool] = []
@@ -1169,7 +1169,7 @@ class TestPeoplePhaseOptimizations:
         )
 
         out: dict = {}
-        app._people_phase(out, max_age_hours=1.0)
+        refresh.people_phase(out, max_age_hours=1.0)
         assert out["fetched"] == 1
         assert seen_init[0]["history_path"] == hist_path
         assert seen_full == [False]
@@ -1217,7 +1217,7 @@ class TestPeoplePhaseOptimizations:
                     )
                 ]
 
-        kept, kept_us = app._search_insider(FakeSedi(), FakeEdgar(), "Jane Doe", {})
+        kept, kept_us = refresh.search_insider(FakeSedi(), FakeEdgar(), "Jane Doe", {})
         assert kept == []
         assert len(kept_us) == 1 and kept_us[0].ticker == "NEM"
         assert finds.load(finds_path)["Jane Doe"]["companies"][0]["ticker"] == "NEM"
