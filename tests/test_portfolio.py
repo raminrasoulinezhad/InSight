@@ -15,7 +15,6 @@ from __future__ import annotations
 import io
 import json
 import logging
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -253,20 +252,6 @@ def test_amounts_cannot_be_worked_out_from_the_shares(page: Browser):
     for path in ("", *(f"/slices?mode={m.replace(' ', '%20')}" for m in slices.MODES)):
         found = _fractions(get(page, path))
         assert found and all(len(text) <= len("0.1234") for text in found), path
-
-
-def test_private_mode_gives_whole_percents_only(page: Browser, brokers):
-    # Shares held are whole numbers at public prices: more digits fit only one portfolio.
-    alex()
-    refresh(page)
-    logins.choose(private=True)
-    said = get(page)
-    assert {text[-3:-2] for text in _fractions(said)} == {"."}, _fractions(said)
-    assert not re.search(r"\d\.\d+%", json.dumps([said["kpis"]]))
-    assert not [r for r in said["rows"] if "." in r["allocation"]["text"]]
-    for mode in slices.MODES:
-        parts = _fractions(get(page, f"/slices?mode={mode.replace(' ', '%20')}"))
-        assert all(len(text) <= len("0.12") for text in parts), mode
 
 
 def test_an_income_range_cannot_be_worked_out_in_private_mode(page: Browser):
@@ -780,3 +765,29 @@ def test_the_command_refuses_while_insight_is_open(old: Path, monkeypatch, capsy
     assert app.main(["--import-moneytor", str(old)]) == 1
     assert "Close InSight first" in capsys.readouterr().err
     assert logins.people() == ()
+
+
+# ---- what the tab needs ----------------------------------------------------------
+
+
+def test_a_row_says_its_gain_with_a_sign(page: Browser, brokers) -> None:
+    alex()
+    for worth, said in (("3300", "+10.0%"), ("2700", "-10.0%")):
+        brokers(worth=worth)
+        refresh(page)
+        gains = {row["symbol"]: row["gain"] for row in get(page)["rows"]}
+        assert gains["ABC"] == said
+        assert gains["CASH:CAD"] is None
+
+
+def test_the_page_can_bring_in_moneytor(page: Browser, old: Path, tmp_path: Path) -> None:
+    for folder in ("moneytor", str(tmp_path / "none"), "~nobody-here/x", "/a\0b"):
+        assert post(page, "/import", folder=folder)[0] == 400, folder
+    status, said = post(page, "/import", folder=str(old))
+    assert status == 200 and said["found"][0] == "2 people"
+    assert not logins.people(), "looking copies nothing"
+    status, said = post(page, "/import", folder=str(old), go=True)
+    assert status == 200 and said["msg"] == "Done. People added: 2."
+    assert [p["name"] for p in said["people"]] == ["Casey", "Sam"]
+    for secret in ("rotated-1", "spaces count"):
+        assert secret not in json.dumps(said)

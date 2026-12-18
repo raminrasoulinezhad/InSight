@@ -544,7 +544,227 @@ def test_interview_comments_are_reviewed_before_they_join_the_note(page, tmp_pat
     assert page.locator(".company .ticker").first.inner_text() == "TSE:ABC"
 
 
-TABS = ("companies", "insiders", "graph", "stakes", "interviews", "alarms", "notifications")
+TABS = (
+    "portfolio",
+    "companies",
+    "insiders",
+    "graph",
+    "stakes",
+    "interviews",
+    "alarms",
+    "notifications",
+)
+
+
+def _holdings(said: str) -> dict[str, object]:
+    """One holding and one person, with `said` wherever a broker's words go."""
+    row = {"rank": 1, "symbol": said, "listings": [said, f"{said}2"], "name": said,
+           "sector": {"name": said, "text": said}, "asset_class": said, "quantity": said,
+           "value": {"amount": "1", "text": said}, "allocation": {"fraction": "1", "text": said},
+           "high_52w_gap": said, "price": said, "avg_cost": {"text": said, "partial": False},
+           "gain": said, "accounts": [{"bucket": said, "fraction": "1"}],
+           "tax_fit": {"text": said, "detail": [said]},
+           "chart_url": f"javascript:{said}"}  # fmt: skip
+    return {
+        "private": False,
+        "kpis": [{"title": said, "value": said, "subtitle": said}],
+        "rows": [row],
+        "people": [{"id": said, "name": said, "accounts": [{"id": said, "label": said}]}],
+        "freshness": {"as_of": said, "saved": True, "demo": False, "usd_cad": said,
+                      "guessed_rate": True},
+    }  # fmt: skip
+
+
+def _open_portfolio(page) -> None:
+    page.click("#tabs button[data-view='portfolio']")
+    page.wait_for_selector(".pf-table tbody tr")
+
+
+def test_portfolio_by_keyboard(page) -> None:
+    """On the invented portfolio a new installation shows."""
+    _open_portfolio(page)
+    symbols = ".pf-table tbody .c-symbol"
+    assert page.locator(symbols).first.inner_text() == "VFV"  # the largest
+    page.focus("[data-sort='symbol']")
+    page.keyboard.press("Enter")
+    _until(page, f"document.querySelector('{symbols}').textContent === 'AAPL'")
+    assert page.evaluate("document.activeElement.dataset.sort") == "symbol"
+
+    page.keyboard.press("Control+f")
+    page.keyboard.type("class: etf")
+    _until(page, f"document.querySelectorAll('{symbols}').length === 1")
+    assert page.evaluate("document.activeElement.id") == "pf-q", "typing lost the box"
+
+    page.focus(".pf-tax")
+    page.keyboard.press("Enter")
+    assert "Capital gains" in page.inner_text("#pf-tip")
+    page.keyboard.press("Escape")
+    assert not page.is_visible("#pf-tip")
+    assert page.evaluate("document.activeElement.className") == "pf-tax"
+
+    page.uncheck("[data-account='qt-tfsa-casey']")
+    _until(page, "document.querySelector('#pf-rows').textContent.includes('No holding')")
+    assert page.evaluate("document.querySelector('[data-person]').indeterminate")
+
+
+def test_portfolio_hides_every_amount_and_shows_them_again(page) -> None:
+    _open_portfolio(page)
+    assert "$3,100.00" in page.inner_html("#pf")
+    page.click("#pf-private")
+    _until(page, "document.getElementById('pf-private')?.textContent === 'Show numbers'")
+    # A market price is public. What is held, and what was paid for a GIC, is not.
+    for amount in ("9,501.52", "3,100.00", "2,000.00", "133.67", "1,500"):
+        assert amount not in page.content(), amount
+    assert "32.6%" in page.inner_text("#pf")
+    assert page.is_disabled("[data-report='pdf']")
+    page.click("#pf-private")
+    _until(page, "document.getElementById('pf')?.textContent.includes('$3,100.00')")
+
+
+def test_hiding_numbers_empties_every_window_even_when_the_reload_fails(page) -> None:
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.wait_for_selector(".company")
+    for window in (page, other):
+        _open_portfolio(window)
+        assert "$3,100.00" in window.inner_text("#feed")
+        window.route("**/api/portfolio?*", lambda r: r.fulfill(status=500, json={"ok": False}))
+    page.click("#pf-private")
+    for window in (page, other):
+        _until(window, "!document.getElementById('feed').textContent.includes('$')")
+    other.close()
+
+
+def test_charts_on_their_way_survive_a_search(page) -> None:
+    """Both were answered, in the order that used to lose the charts."""
+    _open_portfolio(page)
+    late: list[object] = []
+    page.route("**/api/portfolio/slices?*", lambda r: late.append(r))
+    page.uncheck("[data-account='ws-margin-casey']")
+    _until(page, "PF.asked.charts === 2")
+    page.fill("#pf-q", "vfv")
+    _until(page, "document.querySelectorAll('.pf-table tbody tr').length === 1")
+    for route in late:
+        route.continue_()
+    _until(page, "!document.querySelector('#pf-donut-1').textContent.includes('Margin')")
+
+
+def test_portfolio_chart_and_report(page) -> None:
+    asked: list[str] = []
+    page.route(
+        "https://s.tradingview.com/**",
+        lambda r: (asked.append(r.request.url), r.fulfill(body="chart")),
+    )
+    _open_portfolio(page)
+    with page.expect_download() as download:
+        page.click("[data-report='markdown']")
+    assert download.value.suggested_filename.endswith(".md")
+    page.click("[data-chart$='/TSX:SHOP/']")
+    page.wait_for_selector("#chart-frame")
+    assert "symbol=TSX%3ASHOP" in page.get_attribute("#chart-frame", "src")
+    assert "stockanalysis.com" in page.inner_html("#chart-else")
+    _until(page, "document.getElementById('back').disabled === false")
+    page.click("#back")
+    page.wait_for_selector(".pf-table")
+
+
+def test_portfolio_divider_moves_room_between_charts_and_table(page) -> None:
+    _open_portfolio(page)
+    height = "document.querySelector('.pf-donuts').offsetHeight"
+    before = page.evaluate(height)
+    line = page.locator("#pf-divider").bounding_box()
+    x, y = line["x"] + line["width"] / 2, line["y"] + line["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x, y + 80)
+    page.mouse.up()
+    page.mouse.move(x, y + 200)  # let go: it stays
+    dragged = page.evaluate(height)
+    assert before + 60 <= dragged <= before + 100
+    page.focus("#pf-divider")
+    page.keyboard.press("ArrowUp")
+    assert page.evaluate(height) < dragged
+    for _ in range(30):
+        page.keyboard.press("ArrowUp")
+    assert page.get_attribute("#pf-divider", "aria-valuenow") == "60"
+    page.reload()
+    page.wait_for_selector(".company")
+    _open_portfolio(page)
+    assert page.get_attribute("#pf-divider", "aria-valuenow") == "60"
+
+
+def test_portfolio_on_a_phone(page) -> None:
+    page.set_viewport_size({"width": 375, "height": 812})
+    _open_portfolio(page)
+    assert (
+        page.evaluate(
+            "Math.max(...[document.documentElement, feed].map(e => e.scrollWidth - e.clientWidth))"
+        )
+        <= 0
+    )
+    card = page.locator(".pf-table tbody tr").first
+    for said in ("VFV", "$3,100.00 CAD", "32.6%", "+24.0%"):
+        assert said in card.inner_text()
+    assert not card.locator(".c-sector").is_visible()
+    small = page.evaluate(
+        """[...document.querySelectorAll('#pf button, #pf select, #pf summary, #pf input')]
+           .filter(e => e.offsetParent && e.type !== 'checkbox' && e.offsetHeight < 44)
+           .map(e => e.outerHTML)"""
+    )
+    assert small == []
+
+
+def test_a_login_that_wants_a_code_asks_on_any_tab(page) -> None:
+    ask = {"id": "q1", "person": "Pat", "login": "Wealthsimple"}
+    now = {"running": True, "finished": False, "ok": False, "done": 1, "total": 3,
+           "label": "Pat", "error": "", "needs_otp": ask}  # fmt: skip
+    sent: list[object] = []
+    refused: list[str] = []
+
+    def answer(route) -> None:
+        if refused:
+            route.fulfill(status=400, json={"ok": False, "msg": refused.pop()})
+            return
+        sent.append(route.request.post_data_json)
+        now.update(running=False, finished=True, ok=True, needs_otp=None)
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/portfolio/refresh/status", lambda r: r.fulfill(json=now))
+    page.route("**/api/portfolio/otp", answer)
+    page.evaluate("pfPoll()")  # as after a reload in the middle of a refresh
+    page.wait_for_selector("#pf-otp-code:visible")
+    assert "Pat" in page.inner_text("#pf-otp-who")
+    page.keyboard.type("123")
+    page.wait_for_timeout(1300)  # a poll passes and leaves what is being typed
+    page.keyboard.type("456")
+    refused.append("Digits only.")
+    page.keyboard.press("Enter")
+    _until(page, "document.getElementById('pf-otp-msg').textContent === 'Digits only.'")
+    assert page.input_value("#pf-otp-code") == "123456", "a refused code can be corrected"
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#pf-otp", state="hidden")
+    assert sent == [{"id": "q1", "code": "123456"}]
+
+
+def test_portfolio_logins_in_settings(page) -> None:
+    _open_portfolio(page)
+    page.click("[data-pf='logins']")
+    form = page.locator("#settings form[data-person='']")
+    form.locator("[name='name']").fill("Pat Example")
+    form.locator("[name='email']").fill("pat@example.com")
+    form.locator("[type='submit']").click()
+    _until(page, "document.getElementById('pf-said').textContent.includes('password')")
+    assert form.locator("[name='name']").input_value() == "Pat Example", "what was typed is lost"
+    form.locator("[name='password']").fill("invented-pass")
+    form.locator("[type='submit']").click()
+    page.wait_for_selector("#settings h3:has-text('Pat Example')")
+    assert "invented-pass" not in page.content()
+    page.click("[data-page='taxes']")
+    page.wait_for_selector("[data-pf-range]")
+    page.once("dialog", lambda d: d.accept())
+    page.click("[data-page='portfolio']")
+    page.click("[data-pf-drop='person']")
+    page.wait_for_selector("#settings h3:has-text('Pat Example')", state="detached")
 
 
 def test_every_tab_opens_within_the_policy(page) -> None:
@@ -619,6 +839,13 @@ def test_hostile_names_and_notes_run_nothing_on_any_tab(
 
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
     p = ctx.new_page()
+    p.route("**/api/portfolio?*", lambda r: r.fulfill(json=_holdings(bad)))
+    p.route(
+        "**/api/portfolio/slices?*",
+        lambda r: r.fulfill(
+            json={"modes": [bad], "slices": [{"label": bad, "fraction": "1", "detail": bad}]}
+        ),
+    )
     p.route("**/api/stakes", lambda r: r.fulfill(
         json={"holders": [holder], "filers": [{"name": bad}], "filer_period": bad}))  # fmt: skip
     p.route("**/api/search*", lambda r: r.fulfill(

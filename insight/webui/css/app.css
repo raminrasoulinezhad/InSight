@@ -456,3 +456,98 @@ footer { flex:0 0 auto; padding:8px 20px; border-top:1px solid var(--line);
 .signin form.hidden { display:none; }
 .signin input { font:inherit; padding:8px 10px; border-radius:8px;
   border:1px solid var(--line); background:var(--panel); color:var(--text); }
+/* ---- Portfolio tab ---- */
+body:has(.pf) .stats { display:none; }
+.pf-bar, .pf-find { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+.pf-find select, .pf-mode select, .settings-pane select { background:var(--bg); color:var(--text);
+  border:1px solid var(--line); border-radius:8px; padding:7px 10px; font:inherit; font-size:13px; max-width:100%; }
+.btn:disabled { opacity:.5; cursor:default; }
+.pf-error { color:var(--sell); margin:0 0 12px; }
+#pf-job .progress { margin:4px 0 12px; }
+.pf-kpis { display:grid; gap:10px; margin-bottom:14px; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+.pf-kpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px;
+  display:flex; flex-direction:column; min-width:0; }
+.pf-kpi span, .pf-kpi small { color:var(--muted); font-size:12px; }
+.pf-kpi b { font-size:19px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.pf-hidden { color:var(--muted); letter-spacing:2px; }
+.pf-body { display:flex; gap:16px; align-items:flex-start; }
+.settings-pane form label { min-width:150px; }
+.pf-side { flex:0 0 200px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+.pf-side summary { cursor:pointer; font-weight:600; font-size:13px; }
+.pf-side label { display:flex; align-items:center; gap:8px; padding:4px 0; font-size:13px; cursor:pointer; }
+.pf-side .pf-person { font-weight:600; margin-top:8px; }
+.pf-side .pf-account { padding-left:18px; color:var(--muted); }
+.pf-main { flex:1 1 auto; min-width:0; }
+.pf-donuts { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:4px; }
+#pf-divider { height:12px; margin-bottom:6px; cursor:row-resize; touch-action:none; border-radius:6px;
+  background:linear-gradient(var(--line),var(--line)) center/48px 3px no-repeat; }
+#pf-divider:hover, #pf-divider:focus-visible { background-color:var(--hover); }
+.pf-donuts .panel { margin:0; padding:12px 14px; max-width:none; min-width:0; }
+.pf-mode { color:var(--muted); font-size:12px; }
+.pf-split { display:flex; gap:14px; align-items:center; margin-top:10px; }
+.pf-ring { position:relative; flex:0 0 min(var(--pf-size,150px),55%); }
+.pf-ring output { position:absolute; inset:28%; display:flex; align-items:center; justify-content:center;
+  text-align:center; white-space:pre-line; font-size:11px; line-height:1.3; overflow:hidden; overflow-wrap:anywhere; pointer-events:none; }
+.pf-pie { display:block; width:100%; }
+.pf-pie circle { fill:none; transition:opacity .15s; }
+.pointing circle:not(.on) { opacity:.35; }
+.pf-legend { flex:1; list-style:none; margin:0; padding:0; max-height:calc(var(--pf-size,150px) + 38px); overflow-y:auto; font-size:12px; min-width:0; }
+.pf-legend li { display:flex; align-items:center; gap:8px; padding:3px 6px; border-radius:5px; }
+.pf-legend li.on { background:var(--hover); }
+.pf-legend i { flex:0 0 10px; height:10px; border-radius:3px; }
+.pf-legend span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.pf-legend b { font-variant-numeric:tabular-nums; }
+.pf small { color:var(--muted); font-weight:400; }
+.pf-wrap { overflow:auto; max-height:calc(100vh - 150px); }
+.pf-table tbody tr:nth-child(even) { background:var(--panel); }
+.pf-table tbody tr:hover { background:var(--hover); }
+.pf-table th { z-index:1; }
+.pf-table th, .pf-table td { padding:7px 8px; }
+.pf-table th button { background:none; border:0; padding:0; font:inherit; color:inherit;
+  text-transform:inherit; letter-spacing:inherit; cursor:pointer; }
+.pf-table th button:hover, .pf-table th[aria-sort] { color:var(--text); }
+.pf-table .c-name { white-space:normal; min-width:130px; }
+.pf-table .c-accounts small { display:inline-block; white-space:normal; max-width:70px; vertical-align:middle; }
+.pf-table .pf-pie { display:inline-block; width:22px; vertical-align:middle; }
+.pf-symbol, .pf-tax { background:none; border:0; border-bottom:1px dotted var(--muted); padding:0;
+  font:inherit; color:inherit; cursor:pointer; text-align:left; }
+.pf-symbol { font-weight:600; }
+.pf-symbol:hover, .pf-tax:hover { color:var(--accent); border-color:var(--accent); }
+.pf-gain { display:block; font-size:12px; }
+.pf-gain.up { color:var(--buy); } .pf-gain.down { color:var(--sell); }
+.pf-tip { position:fixed; margin:0; max-width:min(340px,calc(100vw - 16px)); background:var(--panel2); color:var(--text);
+  border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:13px; white-space:pre-line;
+  box-shadow:0 12px 30px var(--shadow); }
+.pf-tip:focus { outline:none; }
+.pf-otp { width:min(400px,100%); }
+.pf-otp p:first-child { margin-top:0; }
+.pf-otp input { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line);
+  border-radius:8px; padding:10px 12px; font-size:18px; letter-spacing:3px; }
+#pf-sort { display:none; }
+@media (max-width:1100px) { .pf-donuts { grid-template-columns:1fr; } }
+/* On a phone a holding is a card: symbol, value, allocation, gain, tax fit. */
+@media (max-width:720px) {
+  .pf-body { flex-direction:column; align-items:stretch; }
+  .pf-side { flex:none; }
+  .pf-side summary { line-height:44px; }
+  .pf-side label { min-height:44px; }
+  .pf-bar button, .pf-find select, .pf-find input, .pf-mode select { min-height:44px; }
+  .pf-kpis { grid-template-columns:1fr 1fr; }
+  #pf-divider { display:none; }
+  .pf-ring { flex-basis:110px; }
+  .pf-legend { max-height:188px; }
+  #pf-sort { display:block; }
+  .pf-wrap { max-height:none; border:0; }
+  .pf-table, .pf-table tbody { display:block; }
+  .pf-table thead, .pf-table .c-rank, .pf-table .c-sector, .pf-table .c-class, .pf-table .c-quantity,
+  .pf-table .c-gap, .pf-table .c-price, .pf-table .c-accounts { display:none; }
+  .pf-table tr { display:grid; grid-template-columns:1fr 1fr; align-items:center; border:1px solid var(--line);
+    border-radius:10px; padding:4px 12px; margin-bottom:8px; }
+  .pf-table td { border:0; padding:2px 0; white-space:normal; overflow-wrap:anywhere; }
+  .pf-table .c-symbol { grid-area:1/1; } .pf-table .c-value { grid-area:1/2; font-weight:600; }
+  .pf-table .c-name { grid-area:2/1; min-width:0; color:var(--muted); font-size:12px; }
+  .pf-table .c-allocation { grid-area:2/2; } .pf-table .c-tax { grid-area:3/1; }
+  .pf-table .c-cost { grid-area:3/2; font-size:0; } .pf-table .c-cost .pf-gain { font-size:13px; }
+  .pf-symbol, .pf-tax { min-height:44px; min-width:44px; border-bottom:0; }
+  .pf-symbol { text-decoration:underline dotted; text-underline-offset:4px; }
+}

@@ -86,6 +86,8 @@ is buying its own shares.
 | Page | What's there |
 |---|---|
 | **Startup** | Open InSight automatically when you log in. |
+| **Portfolio** | Broker logins, the currency, hiding the numbers, and bringing in MoneyTor. |
+| **Taxes** | Each person's income range, for the *Tax fit* column. |
 | **Appearance** | Ten themes, plus **Match my system** to follow your computer's light/dark setting. |
 | **Notifications** | Email / phone-push setup for alerts (see §4). |
 | **Security** | Set a passphrase, and choose whether InSight asks for it each time it opens. |
@@ -132,6 +134,27 @@ unattended:
   its card and opens the official page.
 
 Both sources merge into the same view.
+
+### Portfolio 💼
+
+Your own holdings at **Questrade** and **Wealthsimple**, for you and your family, added up
+in one place. Until you add a login, the tab shows an invented example.
+
+1. Open **Settings ⚙ ▸ Portfolio** and add a person with their login. Logins are encrypted
+   and stay on your computer. InSight reads balances. It never trades.
+2. On the **Portfolio** tab press **Refresh balances**. If Wealthsimple wants a sign-in
+   code, a box asks for it.
+
+- **Tick people and accounts** to see only those. Sort by clicking a column.
+- **Search** by symbol or name, or by column: `sector: energy class: etf`. Ctrl+F goes there.
+- **Click a symbol** for its price chart, and **Tax fit** for why a holding suits an account.
+- **Hide numbers** when others can see your screen. Amounts and share counts go, and
+  percentages stay. With a passphrase set, showing them again asks for it.
+- **PDF report / Text report** saves what is ticked. The file is not encrypted.
+
+A Questrade token works once, and InSight replaces it at every refresh, so use one login in
+one program only. Wealthsimple has no official way in for programs, so that part can stop
+working when they change theirs. Tax fit is an estimate, not advice.
 
 ### Interviews 🎙
 

@@ -799,6 +799,7 @@ something that keeps cookies, take `data-key` from the reply, then send it as
 | `GET,POST /api/portfolio/settings` | Display currency, each person's income range |
 | `GET,POST,DELETE /api/portfolio/people` | Broker logins; secrets are never sent back |
 | `POST /api/portfolio/private` | Hide amounts; showing them again takes the passphrase |
+| `POST /api/portfolio/import` | Bring in a MoneyTor folder; without `go` it only says what is there |
 | `POST /api/portfolio/report` | PDF or Markdown download |
 | `GET /api/data?months=N` | Companies view, filtered to the window |
 | `GET /api/insiders` | Insiders view (`/api/people` is the pre-rename alias) |
@@ -900,8 +901,8 @@ advances once a channel actually delivered — a transient outage retries.
 ## Portfolio (`portfolio/`)
 
 Balances from Questrade and Wealthsimple, for a family. The maths is in `moneytor/`; this
-part keeps the logins, runs the refresh and decides what the page may see. There is no tab
-for it yet.
+part keeps the logins, runs the refresh and decides what the page may see. The tab and its
+two settings pages are in `webui/js/portfolio.js`.
 
 - **Where it lives.** The vault has the logins, the rotating tokens and the choices.
   `portfolio/snapshot.enc` has the last balances, encrypted with the same key. Both are in
@@ -913,16 +914,23 @@ for it yet.
 - **Wealthsimple's code.** The refresh stops and `refresh/status` has `needs_otp`, with an
   id. Any signed-in window may answer; the first one wins. It gives up after 5 minutes.
 - **Private mode is kept by the server:** amounts, share counts and income ranges are not
-  in any reply. Neither is the price of a GIC or bond, which is what it is worth. Shares
-  of the whole are whole percents then: with more digits, whole share counts at public
-  prices fit only one portfolio. It hides amounts from someone looking at the page. A
-  patient person with many of its replies may still estimate them.
+  in any reply. Neither is the price of a GIC or bond, which is what it is worth.
+  It is for working where others can see the screen, not against someone who studies the
+  replies: percentages stay, and public prices with them allow estimates.
+- **Charts.** A symbol opens the Chart tab through `openChart`. TradingView cannot tell the
+  page that it lacks a listing, so the holding's stockanalysis.com address is beside it.
+- **Colours.** `--pie-1` to `--pie-8` in every theme, in an order that keeps neighbours apart
+  for colour-blind readers. Account groups keep theirs everywhere. Past eight parts: grey.
 - **Closing waits for a sign-in** under way, up to about two minutes, and ignores further
   signals: the old Questrade token is spent, and the new one must be saved.
-- **Coming from MoneyTor:** close both apps and run `insight --import-moneytor FOLDER`. It
+- **Coming from MoneyTor:** close it, then use Settings ▸ Portfolio, or run
+  `insight --import-moneytor FOLDER` with InSight closed too. It
   shows counts, asks, copies what is not here yet with the tokens last, and reads it back.
   The old folder is not changed. From then on refresh in InSight only: a Questrade token
   works once.
+- **Going back to MoneyTor.** Its folder was never changed, so open it as before. Its
+  Questrade token is spent: make a new one in Questrade's App Hub and put it in its `.env`.
+  Wealthsimple may ask for a code. Do not refresh in InSight any more.
 
 ---
 

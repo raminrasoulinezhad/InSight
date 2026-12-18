@@ -294,7 +294,7 @@ class Service:
     def answer(self, question_id: str, code: str) -> bool:
         """Pass a code on, or cancel with an empty one. False when that question was
         already answered, in this window or another, or has timed out."""
-        code = "".join(code.split())
+        code = re.sub(r"[\s-]", "", code)
         if code and not re.fullmatch(r"[0-9A-Za-z]{4,12}", code):
             raise errors.UserError("Enter the code from your message or app, digits only.")
         with self._lock:
@@ -314,7 +314,8 @@ class Service:
                 self._question.answer.put_nowait("")
                 self._question = None
         if not self._signing_in.acquire(blocking=False):
-            print("Finishing a broker sign-in before closing.", flush=True)
+            with contextlib.suppress(OSError):  # nobody may be listening any more
+                print("Finishing a broker sign-in before closing.", flush=True)
             self._signing_in.acquire(timeout=_LAST_SIGN_IN_SECONDS)
         logins.Tokens().save_waiting()
 

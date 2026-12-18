@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -34,8 +35,9 @@ def _row(  # pylint: disable=too-many-arguments
     mix: tuple[tuple[AccountBucket, Decimal], ...] = (),
     kind: TaxKind | None = None,
 ) -> HoldingRow:
-    price = Money.of("1", currency)
-    paid = Money.of(cost, CAD) if cost is not None else None
+    units = Decimal(quantity)
+    price = Money(Decimal(value) / units if units else Decimal(1), currency)
+    paid = Money.of(cost, currency) if cost is not None else None
     return HoldingRow(
         symbol=symbol,
         asset_class=asset_class,
@@ -44,7 +46,7 @@ def _row(  # pylint: disable=too-many-arguments
         allocation=Decimal(allocation),
         sector=sector,
         unit_price_native=price,
-        avg_cost_display=paid,
+        avg_cost_native=paid,
         high_52w_pct=gap,
         account_mix=mix,
         tax_fit=None if kind is None else TaxFit(kind=kind, income=Income()),
@@ -284,3 +286,19 @@ def test_concentration_with_none_or_one_holding() -> None:
 def test_an_unknown_mode_shows_holdings_and_nothing_gives_no_slices() -> None:
     assert slices("No such mode", _rows()) == slices("Holdings", _rows())
     assert all(slices(mode, ()) == [] for mode in MODES)
+
+
+def test_gain_of_a_cheap_holding_is_not_rounded_away() -> None:
+    """10,000 shares bought for US$40, now US$60: in CAD both prices round to a cent."""
+    from moneytor.presentation.slices import gain
+
+    usd = Currency.USD
+    row = replace(
+        _row("PENNY", "81.60", "1", quantity="10000"),
+        unit_price_native=Money.of("0.006", usd),
+        unit_price_display=Money.of("0.01", CAD),
+        avg_cost_native=Money.of("0.004", usd),
+        avg_cost_display=Money.of("0.01", CAD),
+    )
+    assert gain(row) == Decimal("0.5")
+    assert gain(replace(row, avg_cost_native=Money.of("0.004", CAD))) is None, "two currencies"

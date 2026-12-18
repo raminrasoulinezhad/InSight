@@ -6,18 +6,18 @@
 
 """The portfolio as the page gets it: text to show, already sorted and searched.
 
-Private mode is kept here, not in the page: what it hides is never sent.
+Private mode is for working where others can see the screen. It is kept here, not in
+the page: what it hides is never sent, so no tab, tooltip or menu can show it.
 """
 
 from __future__ import annotations
 
-import re
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from moneytor.domain import AssetClass
 from moneytor.formatting import format_asset_class, format_quantity, format_sector
-from moneytor.presentation import search, sorting, tax_view
+from moneytor.presentation import search, slices, sorting, tax_view
 from moneytor.presentation.viewmodels import DashboardViewModel, HoldingRow, KpiModel
 
 if TYPE_CHECKING:
@@ -30,15 +30,16 @@ _PRICE_IS_AMOUNT = frozenset(
 )
 
 
-def share(fraction: Decimal, private: bool) -> str:
-    """A part of the whole, rounded, because an exact one gives the amounts back. In
-    private mode whole percents: people hold whole shares at prices anyone can look
-    up, so with more digits only one set of share counts fits."""
-    return str(fraction.quantize(Decimal("0.01" if private else "0.0001")))
+def share(fraction: Decimal) -> str:
+    """A part of the whole, rounded: amounts are whole cents, so an exact one gives
+    them back."""
+    return str(fraction.quantize(Decimal("0.0001")))
 
 
-def _whole_percents(text: str) -> str:
-    return re.sub(r"\d+\.\d+(?=%)", lambda found: f"{Decimal(found[0]):.0f}", text)
+def _gain(row: HoldingRow) -> str | None:
+    """With a sign, so that it does not depend on its colour. Cash has none to show."""
+    change = None if row.asset_class == AssetClass.CASH.value else slices.gain(row)
+    return None if change is None else f"{change * 100:+.1f}%"
 
 
 def _row(rank: int, row: HoldingRow, private: bool) -> dict[str, Any]:
@@ -52,18 +53,15 @@ def _row(rank: int, row: HoldingRow, private: bool) -> dict[str, Any]:
         "asset_class": format_asset_class(row.asset_class),
         "quantity": None if private else format_quantity(row.quantity, places=4),
         "value": None if private else {"amount": str(row.value.amount), "text": row.value.format()},
-        "allocation": {
-            "fraction": share(row.allocation, private),
-            "text": _whole_percents(row.allocation_pct) if private else row.allocation_pct,
-        },
+        "allocation": {"fraction": share(row.allocation), "text": row.allocation_pct},
         "high_52w_gap": row.high_52w_text,
         "price": None if hide_price else row.unit_price_text,
         "avg_cost": None
         if hide_price
         else {"text": row.avg_cost_text, "partial": row.avg_cost_partial},
+        "gain": _gain(row),
         "accounts": [
-            {"bucket": bucket.value, "fraction": share(part, private)}
-            for bucket, part in row.account_mix
+            {"bucket": bucket.value, "fraction": share(part)} for bucket, part in row.account_mix
         ],
         "tax_fit": {
             "text": tax_view.cell_text(row.tax_fit),
@@ -77,7 +75,7 @@ def _card(card: KpiModel, private: bool) -> dict[str, Any]:
     return {
         "title": card.title,
         "value": None if private and card.sensitive else card.value,
-        "subtitle": _whole_percents(card.subtitle) if private else card.subtitle,
+        "subtitle": card.subtitle,
     }
 
 

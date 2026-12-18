@@ -156,15 +156,23 @@ def _listing_market(row: HoldingRow) -> str:
     return {"USD": "United States", "CAD": "Canada"}.get(price.currency.value, price.currency.value)
 
 
+def gain(row: HoldingRow) -> Decimal | None:
+    """The change from what was paid, as a part of it. None when the cost is unknown.
+
+    In the holding's own currency: the converted prices are rounded to the cent, which
+    for a cheap holding is a large part of them.
+    """
+    price, cost = row.unit_price_native, row.avg_cost_native
+    if price is None or cost is None or cost.amount <= 0 or price.currency != cost.currency:
+        return None
+    return (price.amount - cost.amount) / cost.amount
+
+
 def _gain_or_loss(row: HoldingRow) -> str:
     """In profit, at a loss, flat, or cost unknown — versus average cost."""
-    cost_price = row.avg_cost_display
-    if cost_price is None or row.quantity == 0:
+    change = gain(row)
+    if change is None:
         return "Cost unknown"
-    cost = cost_price.amount * row.quantity
-    if cost <= 0:
-        return "Cost unknown"
-    change = (row.value.amount - cost) / cost
     if change > _FLAT:
         return "In profit"
     if change < -_FLAT:

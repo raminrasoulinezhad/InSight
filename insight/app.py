@@ -26,6 +26,7 @@ refresh; reload the page to see updates.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import os
 import signal
@@ -157,8 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     # Logging out, `kill` and closing the terminal close it like Ctrl+C, so that a
     # broker login under way can save its new token.
     closing: dict[str, Any] = {
-        "SIGINT": signal.default_int_handler,
-        "SIGTERM": signal.default_int_handler,
+        "SIGINT": _close,
+        "SIGTERM": _close,
     }
     if signal.getsignal(getattr(signal, "SIGHUP", signal.SIGTERM)) != signal.SIG_IGN:
         closing["SIGHUP"] = _terminal_gone  # not under `nohup`, which says to go on
@@ -181,10 +182,22 @@ def _on_signals(actions: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _terminal_gone(*_: object) -> None:
-    # Printing would fail from now on, and stop the closing halfway.
-    sys.stdout = sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+def _close(*_: object) -> None:
+    # Once is enough, and logging out can send two together: a second one would stop
+    # the closing before a broker login is saved.
+    _on_signals(dict.fromkeys(("SIGINT", "SIGTERM", "SIGHUP"), signal.SIG_IGN))
     raise KeyboardInterrupt
+
+
+def _terminal_gone(*_: object) -> None:
+    sys.stdout = sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+    _close()
+
+
+def _say(text: str) -> None:
+    """While closing. Nobody may be listening any more, and that must not stop it."""
+    with contextlib.suppress(OSError):
+        print(text, flush=True)
 
 
 def _encrypt_old_secrets() -> None:
@@ -243,7 +256,7 @@ def _serve(args: argparse.Namespace) -> int:
                 window.wait_for_windows(proc)
             except KeyboardInterrupt:
                 proc.terminate()
-            print("Window closed — shutting down.")
+            _say("Window closed — shutting down.")
         else:
             print("Press Ctrl+C to stop.")
             if args.no_browser:
@@ -256,8 +269,8 @@ def _serve(args: argparse.Namespace) -> int:
                 threading.Timer(0.5, lambda: webbrowser.open(window.doorway(entry()))).start()
             server.wait()
     except KeyboardInterrupt:
-        print("\nShutting down.")
-    # Once is enough: a second signal would end it before a broker login is saved.
+        _say("\nShutting down.")
+    # Also when no signal started it.
     _on_signals(dict.fromkeys(("SIGINT", "SIGTERM", "SIGHUP"), signal.SIG_IGN))
     # First, so a launch from here on waits for this copy to end and starts its
     # own server, rather than opening a window on this one.

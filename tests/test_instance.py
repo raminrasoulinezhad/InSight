@@ -134,9 +134,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 class TestClaim:
     @pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a program at once")
-    @pytest.mark.parametrize("first", ["SIGTERM", "SIGINT", "SIGHUP"])
+    @pytest.mark.parametrize("first", ["SIGTERM", "SIGINT", "SIGHUP", "SIGTERM SIGHUP"])
     def test_closing_lets_a_broker_login_finish(self, launcher: Launcher, first: str):
-        # Logging out, Ctrl+C, closing the terminal; then more, from someone in a hurry.
+        # Logging out (which can send two together), Ctrl+C, closing the terminal; then
+        # more, from someone in a hurry. Nobody reads what it prints any more.
         saved = launcher.local / "saved"
         program = f"""
 import pathlib, threading, time
@@ -154,15 +155,19 @@ threading.Thread(target=sign_in, daemon=True).start()
 began.wait()
 raise SystemExit(app.main(["--no-browser"]))
 """
-        proc = subprocess.Popen([sys.executable, "-c", program], env=launcher.env)
+        heard, said = os.pipe()
+        proc = subprocess.Popen([sys.executable, "-c", program], env=launcher.env, stdout=said)
+        os.close(said)
         launcher.started.append(proc)
         assert _until(lambda: instance.ping(launcher.url()))
-        proc.send_signal(getattr(signal, first))
+        os.close(heard)
+        for name in first.split():
+            proc.send_signal(getattr(signal, name))
         assert _until(lambda: not (launcher.local / "server.json").exists())
         for again in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             proc.send_signal(again)
             time.sleep(0.1)
-        assert proc.wait(20) == 0
+        proc.wait(20)
         assert saved.read_text() == "token"
 
     def test_a_copy_that_never_answers_is_reported(

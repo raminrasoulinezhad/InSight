@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -21,7 +22,7 @@ from moneytor.presentation.viewmodels import filter_people
 from moneytor.reporting import build_report, render_markdown, render_pdf
 
 from .. import auth, errors
-from ..portfolio import logins, serialize, service
+from ..portfolio import import_old, logins, serialize, service
 from .access import MARK
 from .replies import Form, reply
 
@@ -47,15 +48,14 @@ def holdings(
 
 @router.get("/slices")
 def slices(mode: str = "Holdings", accounts: str = "") -> JSONResponse:
-    choices = logins.choices()
-    model = service.model(service.live.current(), choices, accounts)
+    model = service.model(service.live.current(), logins.choices(), accounts)
     parts = donuts.slices(mode, model.rows)
     return reply(
         modes=donuts.MODES,
         slices=[
             {
                 "label": p.label,
-                "fraction": serialize.share(p.fraction, choices.private),
+                "fraction": serialize.share(p.fraction),
                 "detail": p.detail,
             }
             for p in parts
@@ -171,6 +171,31 @@ def save_person(body: Person) -> JSONResponse:
 def remove_person(id: str) -> JSONResponse:
     service.live.remove(id)
     return reply(ok=True, msg="Removed.", people=_people())
+
+
+class Import(Form):
+    folder: str
+    go: bool = False  # without it, only says what is there
+
+
+@router.post("/import")
+def import_moneytor(body: Import) -> JSONResponse:
+    try:
+        folder = Path(body.folder.strip()).expanduser()
+        if not folder.is_absolute():
+            raise errors.UserError("Give the folder's full path.")
+        old = import_old.read(folder.resolve())
+    except errors.UserError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise errors.UserError("That folder cannot be opened.") from exc
+    if not body.go:
+        return reply(ok=True, found=old.summary())
+    added, left_out = import_old.bring_in(old)
+    said = f"Done. People added: {added}."
+    if left_out:
+        said += f" Broker sessions not copied: {left_out}. InSight has its own, or another login."
+    return reply(ok=True, msg=said, people=_people())
 
 
 class Report(Form):

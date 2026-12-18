@@ -143,7 +143,7 @@ class TestPageAndAssets:
     def test_every_file_the_page_asks_for_is_served(self, client: Client):
         _, page = client.get("/")
         urls = re.findall(r'(?:src|href)="(/(?:js|css)/[^"]+)"', page.decode())
-        assert len(urls) == 16
+        assert len(urls) == 17
         for url in urls:
             assert client.get(url)[0] == 200, url
 
