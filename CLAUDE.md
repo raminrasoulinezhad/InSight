@@ -87,6 +87,9 @@ data services.
   alert logs its trades' numbers; a price over 5x off the company's usual one
   (median buy/sell price over a year, `aggregate.usual_prices`) is flagged in the
   tab and called "as filed, looks wrong" in the alert itself.
+- **One instance** — a second launch opens another window on the InSight already
+  running (`instance.py`: an OS file lock, never "is the port free"). Never give each
+  copy its own Chrome profile: that leaves two servers writing the same files.
 - **Open at login** — optional per-user autostart entry (XDG desktop file /
   launchd agent / Startup shortcut) running `insight --window`, toggled in
   **Settings ▸ Startup**.
@@ -315,6 +318,7 @@ insight/
   settings.py     theme preferences; separate from notify.json
   profiles.py     Chromium cache caps + pruning (keeps cookies/CAPTCHA)
   autostart.py    per-user 'open at login' entry, per OS convention
+  instance.py     one running app per user: OS file lock + the address later launches open
   issuers.py      name -> issuer resolver (TradingView) + watchlist add/remove
   interviews.py   YouTube transcript -> per-company bullets, matched to the watchlist
   ai.py           which LLM keys are on; keys typed in Settings stay on this computer

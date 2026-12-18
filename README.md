@@ -55,6 +55,10 @@ insight            # opens in your browser
 insight --window   # opens as its own app window
 ```
 
+Open it as often as you like: there is one InSight running, and each launch
+opens another window on it. With `--window`, closing the last window stops
+InSight, also for a browser tab that was using it.
+
 To get fresh numbers, click **↻ Fetch all** in the app (or run
 `insight-scrape`, then reload).
 

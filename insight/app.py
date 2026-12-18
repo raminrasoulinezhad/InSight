@@ -45,7 +45,19 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from . import ai, autostart, interviews, notes, notify, paths, profiles, settings, storage
+from . import (
+    __version__,
+    ai,
+    autostart,
+    instance,
+    interviews,
+    notes,
+    notify,
+    paths,
+    profiles,
+    settings,
+    storage,
+)
 from .aggregate import load_insiders_view, load_view
 from .issuers import add_to_watchlist, load_watchlist, remove_from_watchlist, search_issuers
 
@@ -1226,6 +1238,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b"not found", "text/plain; charset=utf-8")
                 return
             self._send(200, png, "image/png")
+        elif path == "/api/ping":
+            # How a second launch knows this is InSight (see instance.py).
+            self._send_json(200, {"app": "insight", "version": __version__, "pid": os.getpid()})
         elif path in ("/api/data", "/api/insiders", "/api/people"):
             qs = urllib.parse.parse_qs(parsed.query)
             m = qs.get("months", [""])[0]
@@ -1698,12 +1713,19 @@ def _find_chrome() -> str | None:
     return None
 
 
+class _Server(ThreadingHTTPServer):
+    # On Windows this option lets two programs hold one port, so the second
+    # would never fall back to a free one. Elsewhere it only skips the wait
+    # after a restart.
+    allow_reuse_address = sys.platform != "win32"
+
+
 def _bind_server(host: str, port: int) -> ThreadingHTTPServer:
     """Bind the HTTP server, falling back to an OS-chosen free port if busy."""
     try:
-        return ThreadingHTTPServer((host, port), Handler)
+        return _Server((host, port), Handler)
     except OSError:
-        return ThreadingHTTPServer((host, 0), Handler)
+        return _Server((host, 0), Handler)
 
 
 def _wait_until_up(url: str, timeout: float = 10.0) -> bool:
@@ -1738,6 +1760,33 @@ def _open_app_window(chrome: str, url: str):
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _wait_for_windows(proc: subprocess.Popen) -> None:
+    """Until every app window is closed.
+
+    Windows share one Chrome. When one is already open (it outlived a crash),
+    the process just started hands its window over and exits at once, so its
+    exit alone does not mean the window is gone.
+    """
+    proc.wait()
+    while profiles.in_use(paths.chrome_profile_dir()):
+        time.sleep(0.5)
+
+
+def _open_running(running: instance.Running, args: argparse.Namespace) -> int:
+    """Show the InSight that is already open, instead of starting another."""
+    print(f"InSight is already running at {running.url}")
+    if args.no_browser:
+        return 0
+    # The page turns this into "InSight was updated. Restart to finish."
+    url = running.url if running.version == __version__ else f"{running.url}?updated=1"
+    chrome = _find_chrome() if args.window else None
+    if chrome:
+        _open_app_window(chrome, url)
+    else:
+        webbrowser.open(url)
+    return 0
+
+
 def _prune_window_profile() -> None:
     """Drop the app window's browser caches. Best-effort — never fails an exit."""
     try:
@@ -1766,11 +1815,31 @@ def main(argv=None) -> int:
     ap.add_argument(
         "--window",
         action="store_true",
-        help="open as a standalone desktop window (chromeless); closing the window quits the app",
+        help="open as a standalone desktop window (chromeless); closing the last window quits "
+        "the app, also for a browser tab using it",
     )
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
 
+    # Before anything reads or writes records: a second copy must not.
+    claimed = instance.claim()
+    if claimed is None:
+        print(
+            "InSight is already running but not answering. Close it (or end its process), "
+            "then try again.",
+            file=sys.stderr,
+        )
+        return 1
+    if isinstance(claimed, instance.Running):
+        return _open_running(claimed, args)
+    try:
+        return _serve(args)
+    finally:
+        instance.withdraw()
+
+
+def _serve(args: argparse.Namespace) -> int:
+    """Run the server until its window closes or Ctrl+C. The caller holds the lock."""
     # Finish a move a crash interrupted before this process reads or writes
     # records. A failure here does not stop the app: the pointer still names
     # the last folder that was fully checked.
@@ -1809,11 +1878,15 @@ def main(argv=None) -> int:
                 print("Server did not come up in time.", file=sys.stderr)
                 httpd.shutdown()
                 return 1
+            instance.publish(url)
             proc = _open_app_window(chrome, url)
             try:
-                proc.wait()
+                _wait_for_windows(proc)
             except KeyboardInterrupt:
                 proc.terminate()
+            # First, so a launch from here on waits for this copy to end and
+            # starts its own server, rather than opening a window on this one.
+            instance.withdraw()
             print("Window closed — shutting down.")
             # The browser has exited, so its caches are safe to drop. Doing it
             # here keeps the profile self-managing: nobody has to discover a
@@ -1824,6 +1897,7 @@ def main(argv=None) -> int:
 
     print(f"InSight app serving at {url}")
     print("Press Ctrl+C to stop.")
+    instance.publish(url)
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

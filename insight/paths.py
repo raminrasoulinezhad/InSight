@@ -67,6 +67,8 @@ LOCAL_NAMES: tuple[str, ...] = (
     "sedi-debug",
     "storage.json",
     "storage.lock",
+    "instance.lock",
+    "server.json",
     "ai.json",
     "notify-secrets.json",
 )

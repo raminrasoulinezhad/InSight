@@ -609,6 +609,7 @@
     <div id="progress-fill" class="progress-fill"></div>
   </div>
   <div id="phases" class="phases hidden" aria-live="polite"></div>
+  <div id="updated" class="meta" role="status"></div>
   <div class="tabs" id="tabs">
     <button data-view="companies" class="active">Companies</button>
     <button data-view="insiders">Insiders</button>
@@ -3896,9 +3897,19 @@ async function resumeRefresh(){
   } catch (e) { /* the page still loads if the status call fails */ }
 }
 
+// A launch that found an older InSight still running opens it with ?updated=1.
+// Dropped from the address, so a reload after the restart does not repeat it.
+function showUpdated(search){
+  if (!new URLSearchParams(search).has("updated")) return;
+  document.getElementById("updated").textContent =
+    "InSight was updated. Restart to finish: close all its windows, then open it again.";
+  history.replaceState(null, "", "/");
+}
+
 // Alarms and notes first, so the 🔔 and 📝 buttons render their state on the
 // very first paint instead of flipping on a second pass.
 watchSystemTheme();
+showUpdated(location.search);
 Promise.all([loadAlarms(), loadNotes(), loadNicknames(), loadTheme(), loadAutostart(), loadStorage()]).then(() => {
   load();
   resumeRefresh();
