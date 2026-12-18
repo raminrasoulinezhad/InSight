@@ -27,7 +27,7 @@ data services.
 - **Cross-links + back-stack** — an insider name opens that insider, a company on
   their card opens that company; Back (and Alt+←) walks up to 10 states.
 - **Two data sources, both official** — **SEDI** for Canadian companies and
-  **SEC EDGAR** (Form 4s) for US ones, once `INSIGHT_SEC_CONTACT` is set. Both
+  **SEC EDGAR** (Form 4s) for US ones, once a contact email is set (Settings ▸ Data sources, or `INSIGHT_SEC_CONTACT`). Both
   run from **↻ Fetch all**. See below. MarketBeat was removed in Dec 2026: it
   walled every run behind Cloudflare, and getting past that would be evasion.
   Its saved trades still show (`source: "marketbeat"`, untagged snapshots).
@@ -104,8 +104,15 @@ data services.
 - **Language:** Python ≥3.12, strict type hints on the pure core.
 - **Scrapers:** Playwright + playwright-stealth for SEDI (headful, persistent
   profile; it is CAPTCHA-walled). EDGAR is plain HTTP.
-- **UI:** one self-contained `insight/webui/index.html` (vanilla JS) served by
-  FastAPI + uvicorn (one worker, loopback). No build step, no frontend deps.
+- **UI:** `insight/webui/` (vanilla JS): `index.html`, `css/`, and one script per
+  tab in `js/`, served by FastAPI + uvicorn (one worker, loopback). Plain scripts
+  sharing one global scope, loaded in the order index.html lists. No build step,
+  no frontend deps. Each tab registers itself in `VIEWS` (`js/core.js`): what it
+  loads, how it renders, whether it uses the shared filter row.
+- **The page runs only its own scripts** (the policy in `web/security.py`), so no
+  inline script or `on…=` attribute works. It still builds HTML from strings:
+  every value from a filing, a search, an AI or a note goes through `esc()`, and
+  a link out through `extLink()`. `test_hostile_names…` checks every tab.
 - **Storage:** plain JSON in a per-user app folder (`paths.py`). Each scrape writes
   a dated snapshot; `store.py` folds them **once** into a deduplicated `store.json`
   and thereafter reads only genuinely new snapshots, so startup never re-parses a
@@ -117,7 +124,7 @@ data services.
 ```bash
 uv run insight                 # serve + open browser
 uv run insight --window        # chromeless desktop window
-uv run insight-scrape          # SEC Form 4s for US companies (needs INSIGHT_SEC_CONTACT)
+uv run insight-scrape          # SEC Form 4s for US companies (needs a contact email)
 uv run insight-scrape --source sedi     # official SEDI; minimized browser
 uv run insight-scrape --insider Sprott  # SEDI person search: which companies?
 uv run python -m insight.interviews URL -o report.txt   # interviews, as a dry run
@@ -186,7 +193,7 @@ reload, Python edits need an app restart.
   company's filing list plus what is new. Only the non-derivative table is
   read, or every option exercise would appear twice. People are looked up
   family-name first ("Friedland Robert") and `pick_owner` never guesses between
-  namesakes. The contact email is personal: `.env` only, never the repo.
+  namesakes. The contact email is personal: Settings or `.env`, never the repo.
 - **One regulator per company.** EDGAR fetches every US listing, plus any
   watchlist company listed elsewhere that the SEC lists under the same ticker
   and name *and* SEDI does not already cover (`edgar.sec_registrants`): US
@@ -214,11 +221,14 @@ reload, Python edits need an app restart.
   and every `claude -p` turn (`claude_code.call`), also adds its tokens in/out to
   `token_usage.json` (`llm.count_tokens`), shown in Settings ▸ AI ▸ Token use.
   `tests/conftest.py` points that file at tmp for every test.
-- **Secrets stay on this machine, records may travel.** AI keys (`ai.json`) and
-  the email password (`notify-secrets.json`, split out of `notify.json`, which
-  moves with the records into a possibly synced folder) live in the per-OS
-  folder, written 0600. A password left in an old `notify.json` is moved out at
-  startup (`notify.move_password_out`).
+- **Secrets stay on this machine, encrypted; records may travel.** AI keys and the
+  email password live in `secrets.enc` (`vault.py`, AES-256-GCM) in the per-OS
+  folder; its key is in the OS keychain, or wrapped with the passphrase where there
+  is none. Never add a plain-text fallback, and never make a new key while a file
+  needs the old one. A locked vault raises `VaultLocked`: alerts then wait, unseen,
+  for the next run. Keys in plain text from 0.4 are moved in at startup. `Secret`
+  prints as `***`, and `errors.report` scrubs every secret the process has used.
+  `tests/conftest.py` gives every test an in-memory keychain.
 - **A SEDI company name only gets a ticker when the names match.** SEDI reports
   legal names; `resolve_tickers` looks each up and takes a Canadian listing only
   if `same_listing_name` agrees. Taking the first fuzzy hit filed Tourmaline's
@@ -259,7 +269,7 @@ reload, Python edits need an app restart.
   (`_extract_tickers`, `_no_insider_page_kind`, `_row_to_record`, …). Test
   parsing/math/aggregation; don't unit-test the live fetch.
 - **UI logic is tested too** (`tests/webui/`, Node's built-in runner — still no
-  frontend deps). The harness evaluates the real `index.html` in a `node:vm`, so
+  frontend deps). The harness evaluates the real `webui/js` files in a `node:vm`, so
   new pure UI logic (formatting, geometry, state machines) belongs there.
 - **Anything needing a real browser** (keyboard, focus, computed styles, layout)
   goes in `tests/test_e2e_browser.py`. Keep it small — it is ~6× slower than the
@@ -269,20 +279,27 @@ reload, Python edits need an app restart.
   Error text never reaches the page: `errors.report` logs the detail to `insight.log`
   and returns the exception's type and an id. A message meant for the person is a
   `UserError`.
+- **Every request needs a session** except the few paths in `_OPEN`
+  (`web/security.py`), so a new route is closed until named there. The launcher gets
+  one with a 30-second, single-use ticket (`auth.py`); with a passphrase set the
+  sign-in page asks too. The cookie alone opens nothing: other programs' servers on
+  127.0.0.1 receive it, so data also needs the page's `X-InSight-Key`. Loopback only: never add a way to bind another address.
 - **Only this app may call its API.** `Guard._foreign` answers 403 to a
   request whose `Origin` is another site or whose `Host` is not this machine:
   any page in the browser can POST to 127.0.0.1, and DNS rebinding can read it.
 - **An unreadable JSON file is moved aside, never overwritten**
-  (`*.unreadable-<time>`). Every loader reads through `paths.read_json`, which
+  (`*.unreadable-<time>`), and one that is there but cannot be opened raises. Every loader reads through `paths.read_json`, which
   does this (`store.py` has its own check): each saves its file back after a
   change, so reading a damaged file as empty would erase notes, alarms or
   holdings. Snapshots are pruned once folded, so a store rebuild would hold
   days, not years.
   And `evaluate_and_notify` does nothing when there are no records at all.
-- **On-disk writes are concurrent:** routes are plain `def` and run in a thread pool, so any
-  read-modify-write of a JSON file needs a lock plus a unique temp name +
-  `os.replace` (see `notes.py`, `store.py`). A fixed temp name lets two writers
-  interleave.
+- **On-disk writes are concurrent:** routes are plain `def` and run in a thread pool,
+  and the daily scrape is another process. Every file goes through `files.write_json` /
+  `write_text` / `append` (one step, readable by this user only); a read-modify-write
+  needs a lock around it as well (see `notes.py`). `files.try_lock` is the one
+  cross-process lock. Never test a pid with `os.kill(pid, 0)`: on Windows that sends
+  it Ctrl+C.
 
 ## Architecture (data flow)
 
@@ -297,7 +314,7 @@ insight-scrape ──> batch.scrape_many ──> sedi.SediScraper / edgar.EdgarS
           app (HTTP) ──> aggregate.load_view / load_insiders_view
                             │  reads the store (cached), filters delisted + the window
                             ▼
-                      webui/index.html  (Companies / Insiders tabs, client-side search)
+                      webui/  (Companies / Insiders tabs, client-side search)
 ```
 
 ## Layout
@@ -311,6 +328,7 @@ insight/
   jobs.py         the one browser-fetch slot and its progress
   interview_jobs.py  the interview queue; filing bullets into notes
   window.py       finding Chrome, the app window, its profile
+  files.py        the one way to write a file, and the cross-process lock
   errors.py       what the page is told when something breaks; insight.log
   scrape.py       insight-scrape CLI (targets, output, --source, --insider, prunes)
   batch.py        one scraper over many companies: cache, block streaks, progress
@@ -329,13 +347,15 @@ insight/
   instance.py     one running app per user: OS file lock + the address later launches open
   issuers.py      name -> issuer resolver (TradingView) + watchlist add/remove
   interviews.py   YouTube transcript -> per-company bullets, matched to the watchlist
-  ai.py           which LLM keys are on; keys typed in Settings stay on this computer
+  auth.py         who gets in: sessions, launcher tickets, the passphrase
+  vault.py        passwords and keys, encrypted; the key is in the OS keychain
+  ai.py           which LLM keys are on; keys typed in Settings go in the vault
   claude_code.py  the user's `claude` CLI as an interview engine (passes or one agent run)
   llm.py          routes one LLM call across the keys Settings (or .env) has turned on
   notify.py       alarms + notifications (email/ntfy), evaluated after each scrape
   models.py       InsiderTransaction schema + parsing helpers
   paths.py        per-user data/config/cache dirs (cross-platform)
-  webui/index.html  the single-page UI
+  webui/          the single-page UI: index.html, css/, js/ (one file per tab)
 tests/            pytest + tests/webui/ (Node) + test_e2e_browser.py (Playwright)
 ```
 
@@ -347,7 +367,7 @@ caching, storage).
 A theme is a `[data-theme="id"]` block re-declaring every CSS variable — nothing
 else in the stylesheet knows which is active, and **no colour may be hardcoded
 outside a theme block** (a literal can't be re-themed). Adding one means three
-edits that must agree: the stylesheet block, the `THEMES` array in
-`webui/index.html`, and `THEMES` in `insight/settings.py`. Tests enforce all three,
+edits that must agree: the block in `webui/css/themes.css`, the `THEMES` array in
+`webui/js/settings.js`, and `THEMES` in `insight/settings.py`. Tests enforce all three,
 plus that every theme declares the complete variable set — a missing variable
 silently inherits Dark's value — and WCAG contrast on text, accents and buy/sell.

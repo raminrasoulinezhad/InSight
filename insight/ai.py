@@ -7,8 +7,8 @@
 """Which AI keys interview analysis may use.
 
 The router still speaks one OpenAI-shaped client. This module decides which
-of the known keys are in that pool. A key typed in Settings is stored on this
-computer only (`paths.ai_file`). A key that is only in `.env` keeps working,
+of the known keys are in that pool. A key typed in Settings is encrypted on this
+computer (`vault.py`); `ai.json` only says which are on. A key that is only in `.env` keeps working,
 and the page can turn it off without deleting the file.
 
 Nothing here returns a key. The page sees a provider name, whether it is on,
@@ -17,16 +17,13 @@ and the last four characters so a saved key can be recognised.
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import llm, paths
+from . import files, llm, paths, vault
 
 _WRITE_LOCK = threading.Lock()
 
@@ -214,18 +211,7 @@ def _read(path: Path) -> dict[str, dict[str, Any]]:
 
 def _write(path: Path, providers: dict[str, dict[str, Any]]) -> None:
     """Replace the file in one step, and keep it readable only by this user."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        os.chmod(tmp, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"providers": providers}, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-        os.chmod(path, 0o600)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(path, {"providers": providers}, indent=2)
 
 
 def _entry(saved: dict[str, dict[str, Any]], provider: Provider) -> dict[str, Any]:
@@ -233,20 +219,46 @@ def _entry(saved: dict[str, dict[str, Any]], provider: Provider) -> dict[str, An
     return value if isinstance(value, dict) else {}
 
 
-def _saved_key(entry: dict[str, Any]) -> str:
-    return _clean(entry.get("key")) if "key" in entry else ""
+def _saved_key(provider: Provider, entry: dict[str, Any]) -> str:
+    if "key" in entry:  # not yet moved by `move_keys_out`
+        return _clean(entry["key"])
+    try:
+        secret = vault.get(f"ai/{provider.id}")
+    except vault.VaultLocked:
+        return ""  # the page says so, from `public_status`
+    return secret.reveal() if secret else ""
+
+
+def move_keys_out(path: Path | None = None) -> bool:
+    """Encrypt the keys an older version left in ai.json. True if there were any.
+
+    Each is in the vault, and read back, before it leaves the file.
+    """
+    path = path or paths.ai_file()
+    with _WRITE_LOCK:
+        saved = _read(path)
+        old = {k: _clean(v["key"]) for k, v in saved.items() if "key" in v}
+        for provider_id, key in old.items():
+            if key:
+                vault.put(f"ai/{provider_id}", key)
+            del saved[provider_id]["key"]
+        if old:
+            _write(path, saved)
+    return bool(old)
 
 
 def active_key(provider: Provider, env: dict[str, str], entry: dict[str, Any]) -> str:
     """The key to send, if there is one. A key saved in Settings wins over `.env`."""
-    saved = _saved_key(entry)
+    saved = _saved_key(provider, entry)
     if saved:
         return saved
-    return _clean(env.get(provider.env_key))
+    key = _clean(env.get(provider.env_key))
+    vault.remember(key)
+    return key
 
 
 def key_source(provider: Provider, env: dict[str, str], entry: dict[str, Any]) -> str:
-    if _saved_key(entry):
+    if _saved_key(provider, entry):
         return "settings"
     if _clean(env.get(provider.env_key)):
         return "env"
@@ -267,7 +279,7 @@ def _keys_of(provider: Provider, env: dict[str, str], entry: dict[str, Any]) -> 
     so the switch is the key and not only the built-in route name.
     """
     found = set()
-    saved = _saved_key(entry)
+    saved = _saved_key(provider, entry)
     if saved:
         found.add(saved)
     env_key = _clean(env.get(provider.env_key))
@@ -357,7 +369,13 @@ def public_status(env: dict[str, str] | None = None, path: Path | None = None) -
     """What the AI page may show. The key itself is never included."""
     env = llm.load_env() if env is None else env
     saved = _read(path or paths.ai_file())
+    locked = ""
+    try:
+        vault.get("ai/")
+    except vault.VaultLocked as exc:
+        locked = str(exc)
     return {
+        "locked": locked,
         "providers": [_row(provider, env, _entry(saved, provider)) for provider in PROVIDERS],
         "where": str(path or paths.ai_file()),
     }
@@ -408,12 +426,16 @@ def update(
         saved = _read(path)
         entry = dict(_entry(saved, provider))
         if new_key is not None:
-            if new_key:
-                entry["key"] = new_key
-                if "enabled" not in body:
-                    entry["enabled"] = True
-            else:
-                entry.pop("key", None)
+            try:
+                if new_key:
+                    vault.put(f"ai/{provider.id}", new_key)
+                else:
+                    vault.delete(f"ai/{provider.id}")
+            except vault.VaultLocked as exc:
+                return False, str(exc), public_status(env, path)
+            entry.pop("key", None)
+            if new_key and "enabled" not in body:
+                entry["enabled"] = True
         if isinstance(enabled, bool):
             entry["enabled"] = enabled
         if entry:

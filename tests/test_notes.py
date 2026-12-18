@@ -79,7 +79,7 @@ def test_replacing_a_note_keeps_the_old_text(tmp_path: Path):
     notes.save_note(p, "TSE", "ATH", "• one\n• two")
     saved, _ = notes.save_note(p, "TSE", "ATH", "• short", previous="• one\n• two")
     assert saved and notes.load_notes(p) == {"TSE:ATH": "• short"}
-    kept = [json.loads(x) for x in notes.replaced_file(p).read_text().splitlines()]
+    kept = [json.loads(x) for x in notes.replaced_file(p).read_text(encoding="utf-8").splitlines()]
     assert [(k["key"], k["text"]) for k in kept] == [("TSE:ATH", "• one\n• two")]
 
 

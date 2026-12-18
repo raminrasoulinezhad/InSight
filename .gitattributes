@@ -1,0 +1,2 @@
+# The same bytes on every computer: Windows would add a carriage return to each line.
+* text=auto eol=lf

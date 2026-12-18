@@ -21,12 +21,11 @@ saving an empty note deletes the key rather than leaving a blank entry behind.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import files
 from .paths import read_json
 
 # Generous, but bounded: notes are a scratchpad, not a document store. A runaway
@@ -57,20 +56,7 @@ def load_notes(path: Path) -> dict[str, str]:
 
 
 def _write_notes(path: Path, notes: dict[str, str]) -> None:
-    """Atomically replace the notes file (unique temp in the same dir, then rename).
-
-    The temp name is unique per write: a shared fixed name would let two
-    concurrent writers interleave into the same file before either renamed it.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(notes, fh, indent=2, ensure_ascii=False)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)  # never leave a stray temp behind
-        raise
+    files.write_json(path, notes, indent=2, ensure_ascii=False)
 
 
 def save_note(
@@ -117,8 +103,7 @@ def _keep_replaced(path: Path, key: str, text: str) -> None:
     if not text:
         return
     line = {"time": datetime.now(UTC).isoformat(timespec="seconds"), "key": key, "text": text}
-    with replaced_file(path).open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    files.append(replaced_file(path), json.dumps(line, ensure_ascii=False) + "\n")
 
 
 MAX_NICKNAME_CHARS = 100

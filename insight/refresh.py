@@ -114,7 +114,8 @@ def fire_alarms() -> None:
     try:
         from .notify import evaluate_and_notify
 
-        evaluate_and_notify(paths.notify_file(), paths.data_dir())
+        for problem in evaluate_and_notify(paths.notify_file(), paths.data_dir()).get("errors", []):
+            print(f"Notification error: {problem}")
     except Exception:
         traceback.print_exc()
 
@@ -543,7 +544,7 @@ def do_refresh(source: str = "all") -> None:
             # snapshot is written.
             jobs.set_phase("SEC EDGAR: ", "Fetching US companies from SEC EDGAR…")
             if not sec_ready:
-                edgar_out["error"] = "skipped: set INSIGHT_SEC_CONTACT in .env"
+                edgar_out["error"] = "skipped: add a contact email in Settings, Data sources"
             else:
                 try:
                     _results, edgar_targets = edgar_phase(

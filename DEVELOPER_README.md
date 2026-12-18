@@ -712,9 +712,9 @@ shows buy/sell/total counts, shares and dollars, a buy↔sell ratio bar, and who
 traded (name, role, individual/institution/buyback badge).
 
 ```bash
-insight              # serve on http://127.0.0.1:8765 + open a browser
+insight              # serve on a free port of 127.0.0.1 + open a browser
 insight --window     # chromeless desktop window
-insight --port 9000
+insight --port 9000  # a fixed address; see "Who gets in" before relying on one
 insight --no-browser # headless box: open the URL yourself
 ```
 
@@ -726,7 +726,7 @@ back to Playwright's Chromium) on all three platforms.
 **One instance per user** (`instance.py`). The first copy holds an OS file lock
 (`instance.lock`) for its whole run and writes its address to `server.json`, both in
 the per-OS folder. A later launch finds the lock taken, checks `GET /api/ping`, opens
-that address and exits 0; `--port` and `--host` are ignored then. A copy that is
+that address and exits 0; `--port` is ignored then. A copy that is
 still starting or closing is waited for, up to 10 s. The lock is taken before anything
 touches the records. The OS drops it on a crash, so there is nothing to clean up by
 hand. `insight-scrape` is a separate process and does not take it. A launch that meets
@@ -750,11 +750,48 @@ lives in the uv tools bin, `uv tool dir`).
 Watchlist companies with no data appear as empty cards, so coverage gaps stay
 visible.
 
+### Who gets in
+
+`auth.py` decides, `web/security.py` applies it to every request. A route needs a
+session unless `_OPEN` names it, so a new one is closed by default; a test walks them
+all. A change must also carry `Origin` (a browser always sends it) or `X-InSight: 1`.
+
+0. On Linux, a connection from another user of the computer is refused first
+   (`web/peer.py` reads its owner from the kernel).
+1. The launcher reads `control` from `server.json` (0600) and posts it to `/api/ticket`.
+2. It opens `/?ticket=…`, good once, for 30 seconds. `control` itself is never in a URL
+   or a command line. On a Mac, where everyone can read command lines, the browser is
+   started with a private file that goes to the address (`window.doorway`).
+3. The server swaps the ticket for a session in two halves: an `HttpOnly`,
+   `SameSite=Strict` cookie, and a key the page keeps in `localStorage` and sends as
+   `X-InSight-Key`. A browser sends a cookie to every port of 127.0.0.1, so another
+   program's server can collect it; it cannot read the key. Each start takes a new
+   port for the same reason: a service worker another program once left in the browser
+   for a fixed address would see both. Data needs both. With a
+   passphrase set, the sign-in page gives them out instead, unless "ask" is off.
+
+Wrong passphrases make the next try wait, up to a minute. A browser that was opened
+from the icon waits only for its own, so nobody else can hold the owner up.
+
+Sessions are kept in memory: they end after 12 idle hours or 7 days, with **Lock now**,
+when the passphrase changes, and when the server stops. A request a page makes on a
+timer must pass `{poll: true}` to `fetch`, or an open page never goes idle. `auth.json` holds a scrypt hash only.
+The server listens on 127.0.0.1 and has no option for anything else.
+
+To call the API from a script: run `insight --no-browser`, open the printed link with
+something that keeps cookies, take `data-key` from the reply, then send it as
+`X-InSight-Key` with every request and `X-InSight: 1` with each change.
+
 ### API
 
 | Route | Purpose |
 |---|---|
 | `GET /api/ping` | Which InSight this is: app, version, process id |
+| `GET,POST /api/login` | Whether there is a passphrase; sign in with it |
+| `POST /api/ticket` | A one-time way in, for the launcher (`X-InSight-Control`) |
+| `GET /api/session` | 200 while the session lasts; for a page to ask on a timer |
+| `POST /api/lock` | End every session |
+| `GET /api/security`, `POST …/passphrase`, `POST …/ask` | The Security page in Settings |
 | `GET /api/data?months=N` | Companies view, filtered to the window |
 | `GET /api/insiders` | Insiders view (`/api/people` is the pre-rename alias) |
 | `GET /api/search?q=` | Issuer-name candidates |
@@ -825,8 +862,8 @@ button each, up to ntfy's limit of three. A *search* rather than a direct
 code Google uses (`TSE`, `CVE`, `CNSX`, …) and not the one in our records — a
 wrong guess is a dead page, while a search merely shows results.
 
-State lives in `notify.json` **in the app folder, never the repo** — it holds the
-SMTP password (masked in API responses). Sends are best-effort and wrapped, so a
+State lives in `notify.json` **in the app folder, never the repo**. The
+SMTP password is in the vault (`vault.py`) and masked in API responses. Sends are best-effort and wrapped, so a
 notification failure never breaks a scrape, and an alarm's `seen` baseline only
 advances once a channel actually delivered — a transient outage retries.
 
@@ -906,7 +943,7 @@ Adding one means **three edits that must agree**, all test-enforced:
 1. a `[data-theme="id"]` block declaring **every** variable — a missing one
    silently inherits the Dark value, which is how a light theme grows one
    unreadable dark patch;
-2. an entry in the `THEMES` array in `webui/index.html` (id, name, description);
+2. an entry in the `THEMES` array in `webui/js/settings.js` (id, name, description);
 3. the id in `THEMES` in `settings.py`, which validates what gets saved.
 
 `tests/webui/theme.test.mjs` enforces: stylesheet and picker agree; every theme
@@ -961,6 +998,7 @@ insight/
   jobs.py             the one browser-fetch slot and its progress
   interview_jobs.py   the interview queue; filing bullets into notes
   window.py           finding Chrome, the app window, its profile
+  files.py            the one way to write a file, and the cross-process lock
   errors.py           what the page is told when something breaks; insight.log
   scrape.py           insight-scrape CLI (targets, output, prune commands)
   batch.py            one scraper over many companies: cache, block streaks, progress
@@ -977,7 +1015,9 @@ insight/
   note_summary.py     a long note -> a shorter suggestion, each bullet checked
   interviews.py       YouTube transcript -> per-company bullets
   llm.py              routes one LLM call across the free-tier keys turned on
-  ai.py               which LLM keys are on; keys typed in Settings stay local
+  ai.py               which LLM keys are on; keys typed in Settings go in the vault
+  vault.py            passwords and keys, encrypted; the key is in the OS keychain
+  auth.py             sessions, launcher tickets, the passphrase
   claude_code.py      the user's `claude` CLI as an interview engine
   settings.py         theme preferences; kept apart from notify.json
   profiles.py         Chromium cache caps + pruning (keeps cookies / CAPTCHA)
@@ -986,7 +1026,7 @@ insight/
   issuers.py          name -> issuer-candidate resolver (+ watchlist add / remove)
   paths.py            per-user data / config / profile dirs (cross-platform)
   companies.default.json  seed watchlist, copied to the app folder on first run
-  webui/index.html    the single-page UI
+  webui/              the single-page UI: index.html, css/, js/ (one file per tab)
 ```
 
 The editable watchlist and all output live in the per-user app folder, not the repo.
@@ -1024,12 +1064,12 @@ folder, and `refresh.do_refresh` is stubbed because the real job launches a brow
 
 ### 2. `tests/webui/` — UI logic (Node's built-in runner)
 
-All the app's interaction logic lives in `index.html`, so it gets its own suite —
+All the app's interaction logic lives in `webui/js/`, so it gets its own suite —
 on `node --test`, so there is still **no npm install, no `package.json`, no build
 step**.
 
-`harness.mjs` reads the real `index.html`, extracts its `<script>`, and evaluates
-it in a `node:vm` against a small DOM stub, so the tests exercise shipped code
+`harness.mjs` reads the scripts in the order the real `index.html` lists them and
+evaluates them in a `node:vm` against a small DOM stub, so the tests exercise shipped code
 rather than a copy. Two gotchas when writing them:
 
 - Top-level `function` declarations land on the vm context (`ctx`); `let`/`const`

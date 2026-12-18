@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -29,7 +30,7 @@ from typing import ClassVar
 
 import pytest
 
-from insight import __version__, interview_jobs, jobs, notify, paths, refresh
+from insight import __version__, auth, interview_jobs, jobs, notify, paths, refresh
 from insight.web.security import MAX_BODY
 
 
@@ -56,6 +57,12 @@ class Client:
 
     def __init__(self, base: str):
         self.base = base
+        mine = auth.new_session()
+        self.headers = {
+            "Cookie": f"insight_session={mine.cookie}",
+            "X-InSight-Key": mine.key,
+            "X-InSight": "1",
+        }
 
     def request(self, method: str, path: str, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -63,7 +70,7 @@ class Client:
             self.base + path,
             data=data,
             method=method,
-            headers={"Content-Type": "application/json"} if data else {},
+            headers={**self.headers, "Content-Type": "application/json"},
         )
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -132,6 +139,19 @@ class TestPageAndAssets:
         status, body = client.get("/favicon.ico")
         assert status == 200
         assert body[:4] == b"\x89PNG"
+
+    def test_every_file_the_page_asks_for_is_served(self, client: Client):
+        _, page = client.get("/")
+        urls = re.findall(r'(?:src|href)="(/(?:js|css)/[^"]+)"', page.decode())
+        assert len(urls) == 16
+        for url in urls:
+            assert client.get(url)[0] == 200, url
+
+    @pytest.mark.parametrize(
+        "path", ["/js/..%2Findex.html", "/js/../../app.py", "/css/%2e%2e", "/webui/index.html"]
+    )
+    def test_only_the_pages_own_files_are_served(self, client: Client, path: str):
+        assert client.get(path)[0] == 404
 
     def test_unknown_paths_404(self, client: Client):
         assert client.get("/nope")[0] == 404
@@ -208,7 +228,9 @@ class TestNotes:
         assert status == 400 and d["saved"] is False
 
     def test_malformed_json_is_a_400_not_a_crash(self, client: Client):
-        req = urllib.request.Request(client.base + "/api/notes", data=b"{not json", method="POST")
+        req = urllib.request.Request(
+            client.base + "/api/notes", data=b"{not json", method="POST", headers=client.headers
+        )
         try:
             urllib.request.urlopen(req, timeout=10)
             raise AssertionError("expected an error status")
@@ -408,7 +430,7 @@ class TestOtherSitesAreRefused:
     def raw(self, client: Client, method: str, path: str, headers: dict):
         req = urllib.request.Request(
             client.base + path, data=b"{}" if method == "POST" else None, method=method,
-            headers=headers,
+            headers={**client.headers, **headers},
         )  # fmt: skip
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -438,6 +460,7 @@ class TestHostileRequests:
     def send(self, client: Client, head: str, body: bytes = b"") -> bytes:
         where = urllib.parse.urlsplit(client.base)
         request = f"{head}\r\nHost: {where.netloc}\r\nConnection: close\r\n"
+        request += "".join(f"{k}: {v}\r\n" for k, v in client.headers.items())
         if "Content-Type" not in head:
             request += "Content-Type: application/json\r\n"
         with socket.create_connection((where.hostname, where.port), timeout=5) as sock:
@@ -526,7 +549,8 @@ class TestRefresh:
 
 
 def _headers(client: Client, path: str):
-    with urllib.request.urlopen(client.base + path, timeout=10) as r:
+    req = urllib.request.Request(client.base + path, headers=client.headers)
+    with urllib.request.urlopen(req, timeout=10) as r:
         return r.headers
 
 
@@ -553,7 +577,12 @@ class TestResponseHeaders:
         h = _headers(client, "/")
         assert h["X-Frame-Options"] == "DENY"
         assert h["X-Content-Type-Options"] == "nosniff"
-        assert "Content-Security-Policy" not in h  # the app's own page runs its scripts
+
+    def test_the_page_runs_only_its_own_scripts(self, client: Client):
+        policy = _headers(client, "/")["Content-Security-Policy"]
+        assert "default-src 'none'" in policy
+        assert "script-src 'self';" in policy
+        assert _headers(client, "/")["Referrer-Policy"] == "no-referrer"
 
 
 class TestSediRefreshWiring:
@@ -1052,7 +1081,10 @@ class TestOneFetchButtonForBothSources:
         by = {c["source"]: c for c in calls}
         assert set(by) == {"sedi", "people"}
         assert by["sedi"]["tickers"] == ["ABC"], "SEDI is Canada-only"
-        assert "SEC EDGAR failed (skipped: set INSIGHT_SEC_CONTACT in .env)" in state["message"]
+        assert (
+            "SEC EDGAR failed (skipped: add a contact email in Settings, Data sources)"
+            in state["message"]
+        )
         rows = {p["name"]: p for p in state["phases"]}
         assert rows["SEC EDGAR"]["state"] == "skipped"
         assert rows["SEDI"]["state"] == "done"

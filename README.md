@@ -88,6 +88,8 @@ is buying its own shares.
 | **Startup** | Open InSight automatically when you log in. |
 | **Appearance** | Ten themes, plus **Match my system** to follow your computer's light/dark setting. |
 | **Notifications** | Email / phone-push setup for alerts (see §4). |
+| **Security** | Set a passphrase, and choose whether InSight asks for it each time it opens. |
+| **Data sources** | The contact email the SEC asks for. |
 
 Themes are shelved **Dark** (Dark, Midnight, Terminal, ☕ Caramel, ✦ Chic) and
 **Light** (Light, Newsprint, 🌿 Sage, 🍋 Lemon, 🍁 Canadian). With **Match my
@@ -107,7 +109,7 @@ saved from it still show.)
 |---|---|---|
 | **Covers** | *Every* Canadian filing, incl. TSX-V and CSE micro-caps | *Every* US Form 4 (buys, sales, grants, exercises) |
 | **Speed** | Drives a minimized browser; may ask you to solve a CAPTCHA once | Automatic, unattended; ~3 min for a first fetch, seconds after |
-| **Needs** | Nothing | A contact email in `.env` (`INSIGHT_SEC_CONTACT`); no account, no key |
+| **Needs** | Nothing | A contact email, under **Settings ▸ Data sources**; no account, no key |
 | **Use it** | **↻ Fetch all**, or `insight-scrape --source sedi` | **↻ Fetch all**, or `insight-scrape` |
 
 The SEC asks every automated client to name a contact email, so it can ask a
@@ -291,6 +293,29 @@ insight-scrape --prune-browser-cache  # clear the browser caches
   still in use is skipped. Your SEDI login is kept, so no CAPTCHA to redo.
 - Upgrading from an older version? Any leftover `.csv` files and `by_ticker`
   folder are no longer written or read. Delete them.
+
+---
+
+## Who can open it
+
+InSight opens from its icon, or with the `insight` command. Its address changes each
+time it starts, so a bookmark does not work. `insight --no-browser` prints a link
+that works once.
+
+Set a passphrase under **Settings ▸ Security** and InSight asks for it when it opens.
+**🔒 Lock now** then appears beside the settings button. InSight also locks after 12 hours
+without use, and once a week. When you first set the passphrase, it shows a **recovery key** once: write it
+down.
+
+- **Protects against:** other people using this computer, other devices on your network,
+  other websites, and anyone who gets a copy of your saved passwords and keys, which are
+  encrypted.
+- **Does not protect against:** a harmful program already running under your account. Your
+  records themselves (trades, notes, alarms) are not encrypted, so use your computer's own
+  disk encryption too.
+- **Forgot the passphrase?** Run `insight --reset-passphrase` in a terminal. Nothing is lost.
+  On a computer without a keychain it also asks for the recovery key.
+- **Keychain lost or replaced?** Run `insight --recovery-key` and type the recovery key.
 
 ---
 

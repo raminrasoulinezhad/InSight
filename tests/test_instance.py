@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from insight import __version__, app, instance, paths, profiles
+from insight import __version__, app, files, instance, paths, profiles
 from insight.web.server import Server
 
 
@@ -94,34 +94,33 @@ class TestTwoLaunches:
     def test_the_second_hands_over_to_the_first(self, launcher: Launcher):
         first = launcher.start("--no-browser")
         url = launcher.url()
+        before = instance.ping(url)
         second = launcher.start("--no-browser", "--port", "1")
         out, _ = second.communicate(timeout=20)
         assert second.returncode == 0
         assert url in out
         assert first.poll() is None
-        running = instance.ping(url)
-        assert running is not None and running["pid"] == first.pid
+        assert before is not None and instance.ping(url) == before
 
     def test_two_at_the_same_instant_make_one_server(self, launcher: Launcher):
         launcher.start("--no-browser")
         launcher.start("--no-browser")
         _until(lambda: len(launcher.running()) == 1)
-        (left,) = launcher.running()
-        (gone,) = [p for p in launcher.started if p is not left]
+        (gone,) = [p for p in launcher.started if p not in launcher.running()]
         assert gone.returncode == 0
-        running = instance.ping(launcher.url())
-        assert running is not None and running["pid"] == left.pid
+        assert instance.ping(launcher.url()) is not None
 
     def test_a_crash_does_not_block_the_next_launch(self, launcher: Launcher):
         first = launcher.start("--no-browser")
-        launcher.url()
+        before = instance.ping(launcher.url())
+        assert before is not None
         first.kill()
         first.wait()
-        second = launcher.start("--no-browser")
+        launcher.start("--no-browser")
 
-        def answers() -> bool:
+        def answers() -> bool:  # by pid: on Windows `python` starts the real one
             running = instance.ping(launcher.url())
-            return running is not None and running["pid"] == second.pid
+            return running is not None and running["pid"] != before["pid"]
 
         assert _until(answers)
 
@@ -148,7 +147,7 @@ class TestClaim:
         """A fetch's worker threads can still be writing after main returns."""
         monkeypatch.setattr(app, "_serve", lambda args: 0)
         assert app.main(["--no-browser"]) == 0
-        assert instance._try_lock() is None
+        assert files.try_lock(home / "instance.lock") is None
         assert instance._held is not None
         instance._held.close()
 
@@ -181,11 +180,28 @@ class TestClaim:
 def test_an_older_server_is_opened_with_a_note(home: Path, monkeypatch: pytest.MonkeyPatch):
     opened: list[str] = []
     monkeypatch.setattr(app.webbrowser, "open", opened.append)
+    monkeypatch.setattr(app.window, "doorway", lambda url: url)
     for version in ("0.0.1", __version__):
         running = instance.Running("http://127.0.0.1:9/", version)
         monkeypatch.setattr(instance, "claim", lambda running=running: running)
         assert app.main([]) == 0
     assert opened == ["http://127.0.0.1:9/?updated=1", "http://127.0.0.1:9/"]
+
+
+def test_each_start_has_an_address_of_its_own(monkeypatch: pytest.MonkeyPatch):
+    # A service worker another program left in the browser for a fixed address would
+    # sit between the page and InSight, and read the session.
+    asked: list[int] = []
+    monkeypatch.setattr(instance, "claim", lambda: object())
+    monkeypatch.setattr(app, "_serve", lambda args: asked.append(args.port) or 0)
+    assert app.main([]) == 0
+    assert asked == [0]
+    first, second = Server(asked[0]), Server(asked[0])
+    try:
+        assert first.url != second.url
+    finally:
+        first._sock.close()
+        second._sock.close()
 
 
 def test_a_busy_port_is_never_shared():

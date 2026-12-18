@@ -23,14 +23,14 @@ it later without touching the app or watchlist code.
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from . import files
 
 _SEARCH_URL = "https://symbol-search.tradingview.com/symbol_search/"
 _HEADERS = {
@@ -164,14 +164,7 @@ _WATCHLIST_LOCK = threading.Lock()
 def _save_watchlist(config_path: Path, cfg: dict[str, Any]) -> None:
     """Replace companies.json in one step (unique temp file, then rename), so a
     crash mid-write can never leave a truncated watchlist."""
-    fd, tmp = tempfile.mkstemp(dir=config_path.parent, prefix=config_path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(cfg, indent=2) + "\n")
-        os.replace(tmp, config_path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    files.write_json(config_path, cfg, indent=2)
 
 
 def load_watchlist(config_path: Path) -> dict[str, Any]:
@@ -179,7 +172,7 @@ def load_watchlist(config_path: Path) -> dict[str, Any]:
     aside, the next start would seed the sample list in its place, and saving
     over it would lose the user's companies."""
     try:
-        cfg: dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
+        cfg: dict[str, Any] = json.loads(files.read_text(config_path))
     except ValueError as e:
         raise ValueError(f"{config_path} cannot be read ({e}); fix or restore it") from e
     return cfg

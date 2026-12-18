@@ -4,10 +4,10 @@
 // http://www.apache.org/licenses/LICENSE-2.0. Provided "AS IS", WITHOUT
 // WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 
-// Loads the REAL insight/webui/index.html into a Node vm so the UI tests
-// exercise shipped code, not a copy of it. The page is one self-contained file
-// with no build step (a deliberate project constraint), so there is nothing to
-// import — instead the <script> body is extracted and evaluated against a DOM
+// Loads the REAL page (insight/webui) into a Node vm so the UI tests exercise
+// shipped code, not a copy of it. Its scripts are plain files sharing one global
+// scope, with no build step (a deliberate project constraint), so there is
+// nothing to import: they are joined in page order and evaluated against a DOM
 // stub just rich enough for the top-level wiring to run.
 //
 // The stub is intentionally dumb: it records listeners and returns inert
@@ -21,16 +21,27 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const INDEX_HTML = join(HERE, "..", "..", "insight", "webui", "index.html");
+const WEBUI = join(HERE, "..", "..", "insight", "webui");
+const served = (url) => readFileSync(join(WEBUI, ...url.split("/")), "utf8");
 
+/** The page as the browser ends up with it: its stylesheets and scripts read in
+ *  the order index.html lists them, as one <style> and one <script>. */
 export function readIndexHtml() {
-  return readFileSync(INDEX_HTML, "utf8");
+  const css = [], js = [];
+  const page = readFileSync(join(WEBUI, "index.html"), "utf8")
+    .replace(/<script src="\/(js\/theme-boot\.js)"><\/script>/, (_, url) =>
+      `<script id="theme-boot">${served(url)}</script>`)
+    .replace(/<link rel="stylesheet" href="\/([^"]+)" \/>\n/g, (_, url) => (css.push(served(url)), ""))
+    .replace(/<script src="\/([^"]+)"><\/script>\n/g, (_, url) => (js.push(served(url)), ""));
+  return page
+    .replace("</head>", () => `<style>${css.join("\n")}</style>\n</head>`)
+    .replace("</body>", () => `<script>${js.join("\n")}</script>\n</body>`);
 }
 
-/** The page's inline script, minus the markup around it. */
+/** The page's scripts, minus the markup around them. */
 export function extractScript(html = readIndexHtml()) {
   const m = html.match(/<script>([\s\S]*)<\/script>/);
-  if (!m) throw new Error("no <script> block found in index.html");
+  if (!m) throw new Error("no scripts listed in index.html");
   return m[1];
 }
 
@@ -208,7 +219,9 @@ export function loadUi({ fetchResponses = {} } = {}) {
     console,
     setTimeout,
     clearTimeout,
-    setInterval,
+    // A page's timers must not keep the test run alive.
+    setInterval: (...args) => setInterval(...args).unref(),
+    BroadcastChannel: class { postMessage() {} },
     clearInterval,
     // Deliberately NOT injecting Array/Object/Promise/…: the vm has its own
     // intrinsics, and injecting the outer realm's would make some values

@@ -20,16 +20,13 @@ the suggestions are read.
 
 from __future__ import annotations
 
-import contextlib
-import json
-import os
-import tempfile
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import files
 from .models import InsiderTransaction
 from .paths import read_json
 
@@ -168,16 +165,7 @@ def save(path: Path, name: str, result: dict[str, Any]) -> None:
     with _WRITE_LOCK:
         finds = load(path)
         finds[name] = result
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(finds, fh, indent=2, ensure_ascii=False)
-            os.replace(tmp, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        files.write_json(path, finds, indent=2, ensure_ascii=False)
 
 
 def age_hours(result: dict[str, Any], now: datetime | None = None) -> float:

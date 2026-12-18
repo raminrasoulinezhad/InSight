@@ -17,7 +17,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp
 
 from .. import errors
-from . import alarms, companies, fetching, insiders, interviews, pages, settings, stakes
+from . import access, alarms, companies, fetching, insiders, interviews, pages, settings, stakes
 from .replies import reply
 from .security import Guard
 
@@ -35,16 +35,16 @@ def _broke(_request: Request, exc: Exception) -> Response:
     return reply(500, ok=False, msg=f"Something went wrong: {errors.report(exc)}")
 
 
-def create_app(bound: str = "127.0.0.1") -> ASGIApp:
+def create_app() -> ASGIApp:
     """The app, behind the guard that every request passes."""
     # No public docs pages: they would list the API to anyone who can connect.
     options: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(**options, redirect_slashes=False)
     for topic in (
-        pages, companies, insiders, fetching, interviews, stakes, alarms, settings
+        access, pages, companies, insiders, fetching, interviews, stakes, alarms, settings
     ):  # fmt: skip
         app.include_router(topic.router)
     app.add_exception_handler(RequestValidationError, _bad_body)
     app.add_exception_handler(HTTPException, _no_page)
     app.add_exception_handler(Exception, _broke)
-    return Guard(app, bound)
+    return Guard(app)

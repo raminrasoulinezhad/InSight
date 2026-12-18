@@ -19,7 +19,7 @@ from starlette.types import ASGIApp
 from . import create_app
 
 
-def _listen(host: str, port: int) -> socket.socket:
+def _listen(port: int) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         if sys.platform == "win32":
@@ -29,7 +29,7 @@ def _listen(host: str, port: int) -> socket.socket:
         else:
             # Only skips the wait after a restart.
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((host, port))
+        sock.bind(("127.0.0.1", port))
         sock.listen()
     except OSError:
         sock.close()
@@ -38,18 +38,19 @@ def _listen(host: str, port: int) -> socket.socket:
 
 
 class Server:
-    """InSight on `host:port`, or on a free port when that one is busy."""
+    """InSight on `port`, or on a free one when that is busy. This computer only:
+    other devices need the encrypted way in, not an open port."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0, app: ASGIApp | None = None) -> None:
+    def __init__(self, port: int = 0, app: ASGIApp | None = None) -> None:
         try:
-            self._sock = _listen(host, port)
+            self._sock = _listen(port)
         except OSError:
-            self._sock = _listen(host, 0)
-        self.url = f"http://{host}:{self._sock.getsockname()[1]}/"
+            self._sock = _listen(0)
+        self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}/"
         # One worker: the job state lives in this process's memory.
         self._server = uvicorn.Server(
             uvicorn.Config(
-                app or create_app(host),
+                app or create_app(),
                 http="h11",
                 ws="none",
                 lifespan="off",

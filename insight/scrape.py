@@ -30,7 +30,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import paths, storage
+from . import files, paths, storage
 from .batch import BotBlocked, scrape_many
 from .models import InsiderTransaction
 from .sedi import SediScraper
@@ -45,7 +45,7 @@ def load_targets(path: Path, cli_tickers: list[str]) -> list[dict[str, str]]:
                 exch, tk = "TSE", exch  # default exchange
             targets.append({"name": tk, "exchange": exch, "ticker": tk})
         return targets
-    data = json.loads(path.read_text())
+    data = json.loads(files.read_text(path))
     return [c for c in data["companies"] if not c.get("name", "").startswith("_")]
 
 
@@ -67,9 +67,8 @@ def write_outputs(
     7,000+ files) purely as dead weight. Existing CSVs are left alone — delete
     them by hand when convenient.
     """
-    outdir.mkdir(parents=True, exist_ok=True)
     all_rows: list[dict[str, Any]] = [r.to_dict() for recs in results.values() for r in recs]
-    (outdir / f"insider_{source}_{run_date}.json").write_text(json.dumps(all_rows, indent=2))
+    files.write_json(outdir / f"insider_{source}_{run_date}.json", all_rows, indent=2)
 
 
 def summarize(results: dict[str, list[InsiderTransaction]]) -> None:

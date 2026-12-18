@@ -24,6 +24,8 @@ import pytest
 from insight import autostart
 
 PLATFORMS = ["linux", "darwin", "win32"]
+# As the machine running the tests spells it, which on Windows adds a drive.
+PROGRAM = str(Path("/usr/local/bin/insight").resolve())
 
 
 @pytest.fixture
@@ -32,7 +34,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
-    monkeypatch.setattr(autostart.shutil, "which", lambda _: "/usr/local/bin/insight")
+    monkeypatch.setattr(autostart.shutil, "which", lambda _: PROGRAM)
     # launchctl must never actually run during a test
     monkeypatch.setattr(autostart.subprocess, "run", lambda *a, **k: None)
     return tmp_path
@@ -119,7 +121,8 @@ class TestEnableDisable:
         # nothing.
         as_platform(monkeypatch, platform)
         autostart.enable()
-        assert "/usr/local/bin/insight" in autostart.entry_path().read_text(encoding="utf-8")
+        body = autostart.entry_path().read_text(encoding="utf-8")
+        assert PROGRAM in body.replace("\\\\", "\\")  # a .desktop file doubles them
 
     def test_falls_back_when_the_console_script_is_missing(self, home: Path, monkeypatch):
         as_platform(monkeypatch, "linux")
@@ -182,7 +185,7 @@ class TestPathsWithSpaces:
     checkbox said enabled and nothing happened at login.
     """
 
-    SPACED = "/Users/jo smith/.local/bin/insight"
+    SPACED = str(Path("/Users/jo smith/.local/bin/insight").resolve())
 
     @pytest.fixture(autouse=True)
     def _spaced(self, home, monkeypatch):
@@ -198,7 +201,7 @@ class TestPathsWithSpaces:
             for line in autostart.entry_path().read_text(encoding="utf-8").splitlines()
             if line.startswith("Exec=")
         )
-        assert exec_line == f'Exec="{self.SPACED}" --window'
+        assert exec_line == 'Exec="{}" --window'.format(self.SPACED.replace("\\", "\\\\"))
 
     def test_the_macos_argv_keeps_the_path_in_one_piece(self, home: Path, monkeypatch):
         as_platform(monkeypatch, "darwin")
