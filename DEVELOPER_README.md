@@ -928,6 +928,9 @@ two settings pages are in `webui/js/portfolio.js`.
   shows counts, asks, copies what is not here yet with the tokens last, and reads it back.
   The old folder is not changed. From then on refresh in InSight only: a Questrade token
   works once.
+- **Going back to MoneyTor.** Its folder was never changed, so open it as before. Its
+  Questrade token is spent: make a new one in Questrade's App Hub and put it in its `.env`.
+  Wealthsimple may ask for a code. Do not refresh in InSight any more.
 
 ---
 
