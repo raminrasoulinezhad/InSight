@@ -607,9 +607,10 @@ actual insider data. Nobody would guess that's where their disk went.
 - Cleanup also runs by itself after a SEDI scrape and when the `--window` app
   closes — both points where that browser has definitely exited.
 - A profile a browser still has open is detected via Chromium's `SingletonLock` (a
-  symlink naming the live pid) and skipped; a lock naming a dead pid is a crash
-  leftover and ignored. The check errs toward "in use": skipping a cleanup costs
-  disk, a wrong guess costs a broken session.
+  symlink naming the live pid; on Windows, the `lockfile` it holds open) and
+  skipped; a lock naming a dead pid is a crash leftover and ignored. The check
+  errs toward "in use": skipping a cleanup costs disk, a wrong guess costs a
+  broken session.
 
 ### Delisted companies
 
@@ -722,6 +723,19 @@ close it and the server stops. It runs in a dedicated profile so it never distur
 your main browser, and finds Chrome, Edge, Chromium or Brave automatically (falling
 back to Playwright's Chromium) on all three platforms.
 
+**One instance per user** (`instance.py`). The first copy holds an OS file lock
+(`instance.lock`) for its whole run and writes its address to `server.json`, both in
+the per-OS folder. A later launch finds the lock taken, checks `GET /api/ping`, opens
+that address and exits 0; `--port` and `--host` are ignored then. A copy that is
+still starting or closing is waited for, up to 10 s. The lock is taken before anything
+touches the records. The OS drops it on a crash, so there is nothing to clean up by
+hand. `insight-scrape` is a separate process and does not take it. A launch that meets
+an older version still running opens it with `?updated=1`, and the page says to restart.
+
+All app windows share one Chrome, so the server outlives the process it started: it
+stops when the profile is no longer in use. A browser tab on a `--window` server still
+goes blank when the last app window closes; a background mode is planned.
+
 **Linux desktop entry:**
 
 ```bash
@@ -740,6 +754,7 @@ visible.
 
 | Route | Purpose |
 |---|---|
+| `GET /api/ping` | Which InSight this is: app, version, process id |
 | `GET /api/data?months=N` | Companies view, filtered to the window |
 | `GET /api/insiders` | Insiders view (`/api/people` is the pre-rename alias) |
 | `GET /api/search?q=` | Issuer-name candidates |
@@ -961,6 +976,7 @@ insight/
   settings.py         theme preferences; kept apart from notify.json
   profiles.py         Chromium cache caps + pruning (keeps cookies / CAPTCHA)
   autostart.py        per-user 'open at login' entry, per OS convention
+  instance.py         one running app per user: file lock + address for later launches
   issuers.py          name -> issuer-candidate resolver (+ watchlist add / remove)
   paths.py            per-user data / config / profile dirs (cross-platform)
   companies.default.json  seed watchlist, copied to the app folder on first run

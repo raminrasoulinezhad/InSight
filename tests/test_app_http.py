@@ -16,6 +16,7 @@ path redirected into tmp_path so a test can never touch the user's own data.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import urllib.error
 import urllib.parse
@@ -27,7 +28,7 @@ from typing import ClassVar
 
 import pytest
 
-from insight import app, paths
+from insight import __version__, app, paths
 
 
 def rec(ticker="ABC", name="Jane Doe", d="2026-06-01", shares=100):
@@ -144,6 +145,12 @@ class TestPageAndAssets:
     def test_unknown_paths_404(self, client: Client):
         assert client.get("/nope")[0] == 404
         assert client.get("/api/nope")[0] == 404
+
+
+def test_ping_says_only_which_insight_this_is(client: Client):
+    """It stays open without a session later on, so it must not say more."""
+    expected = {"app": "insight", "version": __version__, "pid": os.getpid()}
+    assert client.get("/api/ping") == (200, expected)
 
 
 class TestDataEndpoints:

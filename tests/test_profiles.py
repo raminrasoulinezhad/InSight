@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
+
 from insight import profiles
 
 
@@ -163,6 +165,16 @@ class TestInUseGuard:
         removed, freed = profiles.prune_profile(prof)
         assert removed == [profiles.IN_USE] and freed == 0
         assert (prof / "Default/Cache/data_0").exists(), "cache must survive a live browser"
+
+    def test_on_windows_chromes_own_lock_file_marks_a_live_profile(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """There is no SingletonLock there, so it used to read as closed."""
+        monkeypatch.setattr(profiles.sys, "platform", "win32")
+        prof = make_profile(tmp_path / "p")
+        assert profiles.in_use(prof) is False
+        (prof / "lockfile").touch()
+        assert profiles.prune_profile(prof) == ([profiles.IN_USE], 0)
 
     def test_the_guard_can_be_overridden(self, tmp_path: Path):
         prof = make_profile(tmp_path / "p")
