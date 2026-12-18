@@ -101,7 +101,7 @@ class TestReclaim:
         before = sum(p.stat().st_size for p in prof.rglob("*") if p.is_file())
         removed, freed = profiles.prune_profile(prof)
         after = sum(p.stat().st_size for p in prof.rglob("*") if p.is_file())
-        assert "Default/Cache" in removed
+        assert str(Path("Default/Cache")) in removed
         assert freed == before - after, "the reported figure must match what left the disk"
 
     def test_is_idempotent(self, tmp_path: Path):

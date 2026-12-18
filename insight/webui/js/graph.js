@@ -220,3 +220,14 @@ function openGraphNode(node){
     else goToPerson(node.dataset.person);
   } else if (node.dataset.ticker) goToCompany(node.dataset.exch, node.dataset.ticker, node.dataset.name);
 }
+
+VIEWS.graph = {
+  what: "the graph",
+  async load(){
+    [STATE.graph, STATE.stakes] = await Promise.all([
+      getJson("/api/insiders?months=" + GRAPH_MONTHS),
+      getJson("/api/stakes"),
+    ]);
+  },
+  render: renderGraph,
+};

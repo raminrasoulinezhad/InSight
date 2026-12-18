@@ -84,3 +84,9 @@ function renderNotifications(){
   document.getElementById("feed").innerHTML =
     body || `<div class="nodata">No notifications yet. They appear here after a fetch finds a new trade for an alarm.</div>`;
 }
+
+VIEWS.notifications = {
+  what: "notifications",
+  async load(){ STATE.notifRuns = (await getJson("/api/notifications")).runs || []; },
+  render: renderNotifications,
+};

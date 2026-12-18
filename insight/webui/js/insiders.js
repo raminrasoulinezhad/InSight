@@ -310,3 +310,14 @@ async function addFoundCompany(btn){
     toast("Add failed: " + e.message);
   }
 }
+
+VIEWS.insiders = {
+  what: "data",
+  controls: "Filter by insider name, company, or ticker…",
+  async load(){
+    const d = await getJson("/api/insiders?" + rangeQuery());
+    indexInsiders(d); STATE.insiders = d;
+    await loadSuggestions();
+  },
+  render: renderInsiders,
+};

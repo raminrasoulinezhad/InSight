@@ -206,17 +206,6 @@ function setMeta(d){
     `Source: ${d.data_file||"none"}${hist} · normalized insider transactions · reload after re-scraping to refresh.`;
 }
 
-function render(){
-  if (STATE.view === "interviews") return renderInterviews();
-  if (STATE.view === "alarms") return renderAlarms();
-  if (STATE.view === "notifications") return renderNotifications();
-  if (STATE.view === "insiders") return renderInsiders();
-  if (STATE.view === "chart") return renderChart();
-  if (STATE.view === "graph") return renderGraph();
-  if (STATE.view === "stakes") return renderStakes();
-  return renderCompanies();
-}
-
 /* ---- Graph tab -----------------------------------------------------------
    The insiders with a bell, and the companies at least two of them have traded
    in the last two years. One active insider can touch hundreds of names, so a
@@ -373,3 +362,18 @@ async function removeCompany(exchange, ticker, name){
     if (d.removed) await load();
   } catch(e){ toast("Remove failed: " + e.message); }
 }
+
+// Range token is "dN" for a week/day window, else a plain month count.
+const rangeQuery = () => STATE.range[0] === "d"
+  ? "days=" + STATE.range.slice(1)
+  : "months=" + STATE.range;
+
+VIEWS.companies = {
+  what: "data",
+  controls: "Filter by company, ticker, or insider name…",
+  async load(){
+    const d = await getJson("/api/data?" + rangeQuery());
+    indexCompanies(d); STATE.data = d;
+  },
+  render: renderCompanies,
+};

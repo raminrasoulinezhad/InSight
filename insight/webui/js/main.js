@@ -5,78 +5,15 @@
 // WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 
 async function load(){
-  if (STATE.view === "interviews"){ await loadInterviews(); render(); return; }
-  if (STATE.view === "alarms"){ await loadAlarms(); render(); return; }
-  if (STATE.view === "notifications"){
-    try {
-      STATE.notifRuns = (await (await fetch("/api/notifications")).json()).runs || [];
-      render();
-    } catch(e){
-      document.getElementById("feed").innerHTML =
-        `<div class="nodata">Failed to load notifications: ${esc(e.message)}</div>`;
-    }
-    return;
-  }
-  if (STATE.view === "graph"){
-    try {
-      const [r, s] = await Promise.all([
-        fetch("/api/insiders?months=" + GRAPH_MONTHS),
-        fetch("/api/stakes"),
-      ]);
-      STATE.graph = await r.json();
-      STATE.stakes = await s.json();
-      render();
-    } catch(e){
-      document.getElementById("feed").innerHTML =
-        `<div class="nodata">Failed to load the graph: ${esc(e.message)}</div>`;
-    }
-    return;
-  }
-  if (STATE.view === "stakes"){
-    try {
-      STATE.stakes = await (await fetch("/api/stakes")).json();
-      render();
-    } catch(e){
-      document.getElementById("feed").innerHTML =
-        `<div class="nodata">Failed to load holders: ${esc(e.message)}</div>`;
-    }
-    return;
-  }
-  if (STATE.view === "chart"){
-    // The company list is the whole watchlist at any range, so a chart open
-    // reuses whatever the Companies tab already loaded.
-    if (!STATE.data){
-      try {
-        const r = await fetch("/api/data?days=14");
-        const d = await r.json();
-        indexCompanies(d); STATE.data = d;
-      } catch(e){
-        document.getElementById("feed").innerHTML =
-          `<div class="nodata">Failed to load the watchlist: ${esc(e.message)}</div>`;
-        return;
-      }
-    }
-    render();
-    return;
-  }
+  applyViewChrome();
+  const view = VIEWS[STATE.view];
   try {
-    const url = STATE.view === "insiders" ? "/api/insiders" : "/api/data";
-    // Range token is "dN" for a week/day window, else a plain month count.
-    const qp = STATE.range[0] === "d"
-      ? "days=" + STATE.range.slice(1)
-      : "months=" + STATE.range;
-    const r = await fetch(url + "?" + qp);
-    const d = await r.json();
-    if (STATE.view === "insiders"){
-      indexInsiders(d); STATE.insiders = d;
-      await loadSuggestions();
-    }
-    else { indexCompanies(d); STATE.data = d; }
+    await view.load();
     render();
-    reportJump();
+    if (view.controls) reportJump();
   } catch(e){
     document.getElementById("feed").innerHTML =
-      `<div class="nodata">Failed to load data: ${esc(e.message)}</div>`;
+      `<div class="nodata">Failed to load ${esc(view.what)}: ${esc(e.message)}</div>`;
   }
 }
 
@@ -343,17 +280,12 @@ document.addEventListener("keydown", e => {
 // The search/filter/add-company controls only apply to the data tabs; hide them
 // on the Alarms tab, which has its own settings form.
 function applyViewChrome(){
-  // Both of these tabs have their own controls; the shared filter row means
-  // nothing on either.
-  const ownControls = STATE.view === "alarms" || STATE.view === "interviews"
-    || STATE.view === "notifications"
-    || STATE.view === "chart" || STATE.view === "graph" || STATE.view === "stakes";
+  // Most tabs have their own controls; the shared filter row means nothing there.
+  const view = VIEWS[STATE.view];
   document.body.classList.toggle("chart-view", STATE.view === "chart");
   hideAdder();
-  document.querySelectorAll("header .controls").forEach(el => { el.style.display = ownControls ? "none" : ""; });
-  document.getElementById("q").placeholder = STATE.view === "insiders"
-    ? "Filter by insider name, company, or ticker…"
-    : "Filter by company, ticker, or insider name…";
+  document.querySelectorAll("header .controls").forEach(el => { el.style.display = view.controls ? "" : "none"; });
+  document.getElementById("q").placeholder = view.controls || "";
   syncBackBtn();
 }
 

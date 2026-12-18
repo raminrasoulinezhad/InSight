@@ -293,7 +293,8 @@ def fetch_published(vid: str) -> str:
 def pretty_date(iso: str) -> str:
     """`2026-05-02` as `May 2 2026`. Blank stays blank."""
     try:
-        return datetime.strptime(iso[:10], "%Y-%m-%d").strftime("%b %-d %Y")
+        day = datetime.strptime(iso[:10], "%Y-%m-%d")
+        return f"{day:%b} {day.day} {day.year}"  # Windows has no "%-d"
     except (ValueError, TypeError):
         return ""
 

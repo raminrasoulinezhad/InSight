@@ -21,7 +21,25 @@ _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 # The largest real body is a company's note.
 MAX_BODY = 1_000_000
 
+# Only the app's own files run. Styles may be inline, because bar widths are;
+# scripts may not, so text that slips into the page as HTML still runs nothing.
+_POLICY = "; ".join(
+    (
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data:",
+        "connect-src 'self'",
+        "manifest-src 'self'",
+        "frame-src https://s.tradingview.com",  # the Chart tab
+        "frame-ancestors 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+    )
+)
+
 _HEADERS = {
+    "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     # No other site may frame this app and steer clicks inside it.
@@ -45,7 +63,10 @@ class Guard:
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
-                MutableHeaders(scope=message).update(_HEADERS)
+                reply_headers = MutableHeaders(scope=message)
+                reply_headers.update(_HEADERS)
+                # A saved SEDI page brings its own, stricter one.
+                reply_headers.setdefault("Content-Security-Policy", _POLICY)
             await send(message)
 
         headers = Headers(scope=scope)

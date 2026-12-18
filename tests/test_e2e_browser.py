@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -108,12 +109,26 @@ def served(server_url: str, tmp_path: Path, monkeypatch) -> Iterator[str]:
     yield server_url
 
 
+def _until(page, expression: str) -> None:
+    """Playwright's wait_for_function runs its text with eval, which the page's
+    policy refuses; evaluate does not."""
+    deadline = time.monotonic() + 15
+    while not page.evaluate(expression):
+        assert time.monotonic() < deadline, f"never true: {expression}"
+        page.wait_for_timeout(30)
+
+
 @pytest.fixture
 def page(browser, served: str) -> Iterator[object]:
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
     p = ctx.new_page()
     errors: list[str] = []
     p.on("pageerror", lambda e: errors.append(str(e)))
+    p.expose_function("blockedByPolicy", lambda e: errors.append(e))
+    p.add_init_script(
+        "addEventListener('securitypolicyviolation',"
+        " e => blockedByPolicy(`policy: ${e.violatedDirective} ${e.blockedURI}`))"
+    )
     p.goto(served)
     p.wait_for_selector(".company", timeout=15_000)
     try:
@@ -206,14 +221,12 @@ class TestDialogFocus:
         self._open(page)
         page.keyboard.press("Escape")
         # wait_for_selector waits for visibility, which a hidden dialog never is
-        page.wait_for_function(
-            "() => document.getElementById('settings').classList.contains('hidden')"
-        )
+        _until(page, "() => document.getElementById('settings').classList.contains('hidden')")
         assert page.evaluate("document.activeElement.id") == "settings-open"
 
     def test_alt_left_does_not_navigate_behind_the_dialog(self, page):
         page.click('#tabs button[data-view="insiders"]')
-        page.wait_for_function("() => STATE.view === 'insiders'")
+        _until(page, "() => STATE.view === 'insiders'")
         self._open(page)
         page.keyboard.press("Alt+ArrowLeft")
         assert page.evaluate("STATE.view") == "insiders"
@@ -223,9 +236,9 @@ class TestDialogFocus:
 class TestKeyboardNavigation:
     def test_alt_left_steps_back(self, page):
         page.click('#tabs button[data-view="insiders"]')
-        page.wait_for_function("() => STATE.view === 'insiders'")
+        _until(page, "() => STATE.view === 'insiders'")
         page.keyboard.press("Alt+ArrowLeft")
-        page.wait_for_function("() => STATE.view === 'companies'")
+        _until(page, "() => STATE.view === 'companies'")
         assert page.evaluate("STATE.nav.length") == 0
 
     def test_the_back_button_is_disabled_with_nowhere_to_go(self, page):
@@ -240,7 +253,7 @@ class TestRenderingAndLayout:
         page.click("#settings-open")
         page.wait_for_selector(".theme-card")
         page.click('.theme-card[data-theme-id="lemon"]')
-        page.wait_for_function("() => document.documentElement.dataset.theme === 'lemon'")
+        _until(page, "() => document.documentElement.dataset.theme === 'lemon'")
         after = page.evaluate("getComputedStyle(document.body).backgroundColor")
         assert after != before
         assert after == "rgb(255, 252, 230)", "the Lemon paper colour should actually be painted"
@@ -249,7 +262,7 @@ class TestRenderingAndLayout:
         page.click("#settings-open")
         page.wait_for_selector(".theme-card")
         page.click('.theme-card[data-theme-id="terminal"]')
-        page.wait_for_function("() => document.documentElement.dataset.theme === 'terminal'")
+        _until(page, "() => document.documentElement.dataset.theme === 'terminal'")
         font = page.evaluate("getComputedStyle(document.body).fontFamily")
         assert "mono" in font.lower(), font
 
@@ -334,10 +347,7 @@ class TestTheScrapeProgressBar:
 
     def test_it_fills_to_the_real_percentage_once_counting_starts(self, page, gate):
         page.click("#refresh")
-        page.wait_for_function(
-            "document.querySelector('#progress')?.getAttribute('aria-valuenow') === '33'",
-            timeout=10_000,
-        )
+        _until(page, "document.querySelector('#progress')?.getAttribute('aria-valuenow') === '33'")
         width = page.evaluate("getComputedStyle(document.querySelector('#progress-fill')).width")
         track = page.evaluate("getComputedStyle(document.querySelector('#progress')).width")
         assert 0.3 < float(width[:-2]) / float(track[:-2]) < 0.36, (width, track)
@@ -345,10 +355,7 @@ class TestTheScrapeProgressBar:
     def test_it_says_which_company_is_being_fetched(self, page, gate):
         # "Fetching 2 of 3" alone still leaves the user watching a silent window.
         page.click("#refresh")
-        page.wait_for_function(
-            "document.getElementById('refreshmsg').textContent.includes('Beta Inc')",
-            timeout=10_000,
-        )
+        _until(page, "document.getElementById('refreshmsg').textContent.includes('Beta Inc')")
         assert "2 of 3" in page.text_content("#refreshmsg")
 
     def test_it_goes_away_once_the_fetch_is_done(self, page, gate):
@@ -356,9 +363,7 @@ class TestTheScrapeProgressBar:
         page.wait_for_selector("#progress:not(.hidden)", timeout=5_000)
         gate.set()
         page.wait_for_selector("#progress.hidden", state="attached", timeout=10_000)
-        page.wait_for_function(
-            "document.querySelector('#progress').classList.contains('hidden')", timeout=10_000
-        )
+        _until(page, "document.querySelector('#progress').classList.contains('hidden')")
         assert page.locator("#refresh").is_disabled() is False, "the buttons must come back"
 
 
@@ -434,8 +439,8 @@ class TestFindingAnInsidersCompanies:
         self._open(page)
         page.wait_for_selector("#insider-find .add-btn", timeout=10_000)
         page.click("#insider-find .add-btn")
-        page.wait_for_function(
-            "!document.querySelector('#insider-find .add-btn')", timeout=10_000
+        _until(
+            page, "!document.querySelector('#insider-find .add-btn')"
         )  # the button becomes an "on watchlist" label
         saved = json.loads((tmp_path / "companies.json").read_text())
         assert any(c["ticker"] == "WRLG" for c in saved["companies"]), saved
@@ -443,9 +448,7 @@ class TestFindingAnInsidersCompanies:
     def test_escape_closes_it_and_returns_focus(self, page, stubbed):
         self._open(page)
         page.keyboard.press("Escape")
-        page.wait_for_function(
-            "document.getElementById('insider-find').classList.contains('hidden')", timeout=5_000
-        )
+        _until(page, "document.getElementById('insider-find').classList.contains('hidden')")
         assert page.evaluate("document.activeElement.dataset.findInsider") is not None
 
 
@@ -462,7 +465,7 @@ def test_tidy_dialog_removes_only_the_ticked_repeat(page, tmp_path: Path) -> Non
     page.check(".tidy-pick")
     page.click("#tidy-apply")
     page.wait_for_selector("#tidy.hidden", state="attached")
-    page.wait_for_function("!document.querySelector('.note-tidy')")
+    _until(page, "!document.querySelector('.note-tidy')")
     saved = json.loads((tmp_path / "notes.json").read_text(encoding="utf-8"))
     assert saved["TSE:ABC"] == f"{point}\n• Other"
 
@@ -492,7 +495,7 @@ def test_settings_run_summarizes_long_notes_one_company_at_a_time(
     assert page.is_checked(".tidy-pick[data-i='0']")
     assert not page.is_checked(".tidy-pick[data-i='1']")  # its number is not in the note
     page.click("#tidy-apply")
-    page.wait_for_function("document.querySelector('#tidy-title').textContent.includes('2 of 2')")
+    _until(page, "document.querySelector('#tidy-title').textContent.includes('2 of 2')")
     page.wait_for_selector(".tidy-row.add")
     page.click("#tidy-skip")
     page.wait_for_selector("#tidy.hidden", state="attached")
@@ -539,3 +542,106 @@ def test_interview_comments_are_reviewed_before_they_join_the_note(page, tmp_pat
     page.click(".iv-co-name .xnav")  # the company name opens it
     page.wait_for_selector(".company .ticker")
     assert page.locator(".company .ticker").first.inner_text() == "TSE:ABC"
+
+
+TABS = ("companies", "insiders", "graph", "stakes", "interviews", "alarms", "notifications")
+
+
+def test_every_tab_opens_within_the_policy(page) -> None:
+    """The fixture fails on an uncaught error or anything the policy blocks."""
+    page.route("https://s.tradingview.com/**", lambda r: r.fulfill(body="chart"))
+    for tab in (*TABS, "chart"):
+        page.click(f"#tabs button[data-view='{tab}']")
+        _until(page, "!document.getElementById('feed').textContent.includes('Loading')")
+        assert "Failed to load" not in page.inner_text("#feed"), tab
+    page.click("#settings-open")
+    for button in page.locator("#settings [data-page]").all():
+        button.click()
+
+
+def test_the_policy_stops_a_script_that_got_into_the_page(browser, served: str) -> None:
+    ctx = browser.new_context()
+    p = ctx.new_page()
+    p.goto(served)
+    p.wait_for_selector(".company")
+    p.evaluate("feed.innerHTML = '<img src=x onerror=\"window.pwned=1\">'")
+    p.wait_for_timeout(300)
+    assert p.evaluate("window.pwned") is None
+    ctx.close()
+
+
+def test_hostile_names_and_notes_run_nothing_on_any_tab(
+    browser, served: str, tmp_path: Path
+) -> None:
+    """Every value below comes from a filing, a web search, an AI or the keyboard.
+
+    Escaping is checked by itself: the policy would stop the script anyway, so
+    the test looks for the element, not for what it did.
+    """
+    from datetime import date, timedelta
+
+    from insight import interviews, notify
+
+    bad = "\"'><img src=x onerror=window.pwned=1>"
+    day = (date.today() - timedelta(days=2)).isoformat()
+    row = _rec(name=f"Jane {bad}", d=day)
+    other = {**row, "ticker": "XYZ", "issuer_name": f"Xyz {bad}"}
+    row |= {"issuer_name": f"ABC {bad}", "insider_role": bad, "currency": bad}
+    data = tmp_path / "data" / "insider_2026-07-01.json"
+    data.write_text(json.dumps([row, other, {**other, "insider_name": f"Bob {bad}"}]), "utf-8")
+    (tmp_path / "companies.json").write_text(
+        json.dumps({"companies": [{"name": f"ABC {bad}", "exchange": "TSE", "ticker": "ABC"}]}),
+        encoding="utf-8",
+    )
+    (tmp_path / "notes.json").write_text(
+        json.dumps({"TSE:ABC": "\n".join(f"• point {i} {bad}" for i in range(9))}), "utf-8"
+    )
+    (tmp_path / "nicknames.json").write_text(
+        json.dumps({f"JANE {bad}".upper(): f"Nick {bad}"}), encoding="utf-8"
+    )
+    company = {"name": f"ABC {bad}", "exchange": "TSE", "ticker": "ABC", "heard_as": bad}
+    company |= {"bullets": [bad], "clue": bad, "name_confidence": "low", "at": f"javascript:{bad}"}
+    interviews.save_extraction(
+        {"video_id": bad, "title": bad, "speaker": bad, "published": bad,
+         "companies": [company, {**company, "on_watchlist": True}]},
+        tmp_path / "interviews.json",
+    )  # fmt: skip
+    for who in ("Jane", "Bob"):
+        alarm = {"type": "person", "name": f"{who} {bad}", "label": f"{who} {bad}"}
+        assert notify.add_alarm(tmp_path / "notify.json", alarm, tmp_path / "data")[0]
+    entry = {"index": 1, "time": f"{day}T10:00:00+00:00", "kind": "alarm", "label": bad,
+             "title": bad, "lines": [bad], "trades": [row], "delivered": False,
+             "channels": [{"channel": bad, "ok": False, "error": bad}]}  # fmt: skip
+    (tmp_path / "notifications.log").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    holding = {"issuer_name": bad, "exchange": bad, "ticker": bad, "shares": 1, "value": 1}
+    holder = {"name": bad, "kind": "institution", "period": bad, "filed": bad,
+              "positions": [holding]}  # fmt: skip
+
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    p = ctx.new_page()
+    p.route("**/api/stakes", lambda r: r.fulfill(
+        json={"holders": [holder], "filers": [{"name": bad}], "filer_period": bad}))  # fmt: skip
+    p.route("**/api/search*", lambda r: r.fulfill(
+        json={"candidates": [{"legal_name": bad, "exchange": bad, "ticker": bad,
+                              "country": bad, "type": bad}]}))  # fmt: skip
+    p.goto(served)
+    p.wait_for_selector(".company")
+
+    def clean(where: str) -> None:
+        assert p.locator("img[src='x']").count() == 0, where
+        assert p.locator("a[href^='javascript']").count() == 0, where
+
+    p.locator(".note-btn").first.click()
+    clean("note editor")
+    for tab in TABS:
+        p.click(f"#tabs button[data-view='{tab}']")
+        _until(p, f"STATE.view === '{tab}'")
+        _until(p, "document.getElementById('feed').textContent.includes('onerror')")
+        clean(tab)
+    p.click("#tabs button[data-view='companies']")
+    p.click("#addtoggle")
+    p.fill("#addq", "anything")
+    p.wait_for_selector(".cand")
+    clean("company search")
+    assert p.evaluate("window.pwned") is None
+    ctx.close()

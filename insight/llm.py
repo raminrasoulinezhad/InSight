@@ -155,7 +155,7 @@ class Ledger:
         if not self._path or not self._path.exists():
             return False
         try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            raw = json.loads(files.read_text(self._path))
             calls = {k: [tuple(c) for c in v] for k, v in raw.get("calls", {}).items()}
             periods = dict(raw.get("periods", {}))
         except Exception:

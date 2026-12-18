@@ -94,34 +94,33 @@ class TestTwoLaunches:
     def test_the_second_hands_over_to_the_first(self, launcher: Launcher):
         first = launcher.start("--no-browser")
         url = launcher.url()
+        before = instance.ping(url)
         second = launcher.start("--no-browser", "--port", "1")
         out, _ = second.communicate(timeout=20)
         assert second.returncode == 0
         assert url in out
         assert first.poll() is None
-        running = instance.ping(url)
-        assert running is not None and running["pid"] == first.pid
+        assert before is not None and instance.ping(url) == before
 
     def test_two_at_the_same_instant_make_one_server(self, launcher: Launcher):
         launcher.start("--no-browser")
         launcher.start("--no-browser")
         _until(lambda: len(launcher.running()) == 1)
-        (left,) = launcher.running()
-        (gone,) = [p for p in launcher.started if p is not left]
+        (gone,) = [p for p in launcher.started if p not in launcher.running()]
         assert gone.returncode == 0
-        running = instance.ping(launcher.url())
-        assert running is not None and running["pid"] == left.pid
+        assert instance.ping(launcher.url()) is not None
 
     def test_a_crash_does_not_block_the_next_launch(self, launcher: Launcher):
         first = launcher.start("--no-browser")
-        launcher.url()
+        before = instance.ping(launcher.url())
+        assert before is not None
         first.kill()
         first.wait()
-        second = launcher.start("--no-browser")
+        launcher.start("--no-browser")
 
-        def answers() -> bool:
+        def answers() -> bool:  # by pid: on Windows `python` starts the real one
             running = instance.ping(launcher.url())
-            return running is not None and running["pid"] == second.pid
+            return running is not None and running["pid"] != before["pid"]
 
         assert _until(answers)
 

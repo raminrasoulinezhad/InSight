@@ -567,7 +567,12 @@ class TestResponseHeaders:
         h = _headers(client, "/")
         assert h["X-Frame-Options"] == "DENY"
         assert h["X-Content-Type-Options"] == "nosniff"
-        assert "Content-Security-Policy" not in h  # the app's own page runs its scripts
+
+    def test_the_page_runs_only_its_own_scripts(self, client: Client):
+        policy = _headers(client, "/")["Content-Security-Policy"]
+        assert "default-src 'none'" in policy
+        assert "script-src 'self';" in policy
+        assert _headers(client, "/")["Referrer-Policy"] == "no-referrer"
 
 
 class TestSediRefreshWiring:

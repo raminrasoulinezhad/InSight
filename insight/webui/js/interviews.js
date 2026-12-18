@@ -255,3 +255,5 @@ async function loadInterviews(){
   } catch { STATE.interviews = []; }
   ivWatch();
 }
+
+VIEWS.interviews = { what: "interviews", load: loadInterviews, render: renderInterviews };

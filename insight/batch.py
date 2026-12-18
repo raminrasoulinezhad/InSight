@@ -64,7 +64,7 @@ def _read_cache(cache_dir: Path, key: str) -> dict[str, Any] | None:
     if not p.exists():
         return None
     try:
-        entry: dict[str, Any] = json.loads(p.read_text())
+        entry: dict[str, Any] = json.loads(files.read_text(p))
         return entry
     except (ValueError, OSError):
         return None

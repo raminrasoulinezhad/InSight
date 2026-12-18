@@ -45,7 +45,7 @@ def load_targets(path: Path, cli_tickers: list[str]) -> list[dict[str, str]]:
                 exch, tk = "TSE", exch  # default exchange
             targets.append({"name": tk, "exchange": exch, "ticker": tk})
         return targets
-    data = json.loads(path.read_text())
+    data = json.loads(files.read_text(path))
     return [c for c in data["companies"] if not c.get("name", "").startswith("_")]
 
 

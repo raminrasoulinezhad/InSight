@@ -19,6 +19,7 @@ import stat
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any
 
@@ -38,22 +39,26 @@ def write_bytes(path: Path, data: bytes) -> None:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        _replace(tmp, path)
+        _patiently(lambda: os.replace(tmp, path))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
 
 
-def _replace(tmp: str, path: Path) -> None:
-    # Windows refuses while another thread or program has the file open, which
-    # lasts as long as one read.
+def _patiently[T](action: Callable[[], T]) -> T:
+    """Windows refuses to replace a file being read, and to read one being
+    replaced. Either lasts a moment."""
     for _ in range(50 if sys.platform == "win32" else 0):
         try:
-            os.replace(tmp, path)
-            return
+            return action()
         except PermissionError:
             time.sleep(0.02)
-    os.replace(tmp, path)
+    return action()
+
+
+def read_text(path: Path) -> str:
+    """A file this app also writes."""
+    return _patiently(lambda: path.read_text(encoding="utf-8"))
 
 
 def write_text(path: Path, text: str) -> None:
@@ -84,6 +89,19 @@ def make_private(path: Path) -> None:
             path.chmod(mode & 0o700)
 
 
+if sys.platform == "win32":
+    import msvcrt
+
+    def _lock(handle: IO[bytes]) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+
+    def _lock(handle: IO[bytes]) -> None:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def try_lock(path: Path) -> IO[bytes] | None:
     """A lock held until the file is closed, or None when another process has it.
 
@@ -93,15 +111,7 @@ def try_lock(path: Path) -> IO[bytes] | None:
     """
     handle = path.open("ab")
     try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock(handle)
     except (BlockingIOError, PermissionError):
         handle.close()
         return None

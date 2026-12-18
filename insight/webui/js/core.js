@@ -58,6 +58,17 @@ function bellBtn(type, d){
     title="${on?'Remove alarm — you are notified of new transactions':'Set an alarm for new transactions'}">🔔</button>`;
 }
 
+/* ---- the tabs ----------------------------------------------------------- */
+// One entry per tab, added by the tab's own file:
+//   load()    fetches what it shows (a throw becomes "Failed to load <what>")
+//   render()  draws it into #feed
+//   controls  the search box's hint, for a tab that uses the shared filter row
+const VIEWS = {};
+
+async function getJson(url){ return (await fetch(url)).json(); }
+
+function render(){ return VIEWS[STATE.view].render(); }
+
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 // A link out of the app. Anything but https (javascript:, data:) goes nowhere.

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import stat
+import sys
 
 from insight import ai, paths
 
@@ -43,7 +44,8 @@ def test_a_saved_key_wins_and_is_what_the_router_sends(tmp_path):
         {"id": "openrouter", "key": "saved-openrouter-key", "enabled": True}, env, path
     )
     assert ok
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     row = next(item for item in status["providers"] if item["id"] == "openrouter")
     assert row["source"] == "settings"
     assert row["hint"] == "-key"

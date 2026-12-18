@@ -74,8 +74,8 @@ function renderFilerNames(query){
 
 function renderHolder(h){
   const kind = h.entity_type === "institution" ? "institution" : "individual";
-  const when = h.period ? `quarter ended ${h.period}` : "no report yet";
-  const filed = h.filed ? `, filed ${h.filed}` : "";
+  const when = h.period ? `quarter ended ${esc(h.period)}` : "no report yet";
+  const filed = h.filed ? `, filed ${esc(h.filed)}` : "";
   const rows = (h.positions || []).map(p => {
     const where = p.ticker ? `${p.exchange}:${p.ticker}` : (p.cusip || "");
     const open = p.ticker
@@ -117,3 +117,9 @@ async function postStake(body){
    TradingView's free chart widget, framed in the page. The watchlist is the
    side list; gold, silver, platinum and oil sit above it. The widget itself
    still lets you type any other symbol. Their credit line stays visible. */
+
+VIEWS.stakes = {
+  what: "holders",
+  async load(){ STATE.stakes = await getJson("/api/stakes"); },
+  render: renderStakes,
+};

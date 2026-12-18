@@ -70,7 +70,7 @@ def ping(url: str) -> dict[str, Any] | None:
 def find_running() -> Running | None:
     """The server the card names, if it is the one answering there."""
     try:
-        card = json.loads(_card().read_text(encoding="utf-8"))
+        card = json.loads(files.read_text(_card()))
         url, pid = card["url"], card["pid"]
     except (OSError, ValueError, KeyError, TypeError):
         return None

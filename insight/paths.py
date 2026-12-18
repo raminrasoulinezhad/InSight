@@ -128,7 +128,7 @@ def read_storage_root() -> Path | None:
     invent a path, and it does not create the chosen folder.
     """
     try:
-        text = storage_file().read_text(encoding="utf-8")
+        text = files.read_text(storage_file())
     except OSError:
         return None
     try:
@@ -312,15 +312,16 @@ def sedi_debug_dir() -> Path:
 
 
 def read_json(path: Path) -> Any:
-    """A saved JSON file, or None when it is missing or cannot be read.
+    """A saved JSON file, or None when it is missing or does not parse.
 
     A file that does not parse (a sync conflict, a hand edit) is moved aside to
     `<name>.unreadable-<time>` rather than read as empty: every caller saves its
     file back after a change, and an empty read would write over the only copy.
+    For the same reason a file that is there but cannot be opened raises.
     """
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = files.read_text(path)
+    except (FileNotFoundError, NotADirectoryError):
         return None
     try:
         return json.loads(text)

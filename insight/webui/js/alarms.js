@@ -101,3 +101,5 @@ function renderAlarms(){
 /* ---- Notifications tab ---------------------------------------------------
    What the last ten fetches sent, by day. Alerts sent since prices were checked
    carry each trade's numbers, so a price that looks wrong can be traced. */
+
+VIEWS.alarms = { what: "alarms", load: loadAlarms, render: renderAlarms };

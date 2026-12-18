@@ -53,7 +53,7 @@ def test_a_reader_never_sees_half_a_file(tmp_path: Path):
     writer = threading.Thread(target=write)
     writer.start()
     try:
-        assert all(path.read_text(encoding="utf-8") in texts for _ in range(200))
+        assert all(files.read_text(path) in texts for _ in range(200))
     finally:
         stop.set()
         writer.join()
@@ -123,3 +123,15 @@ def test_nothing_writes_a_record_in_place():
         writes = text.count(".write_text(") - text.count("files.write_text(")
         writes += text.count('open("w') + text.count('open("a')
         assert writes <= allowed.get(source.name, 0), source.name
+
+
+@posix
+def test_a_file_that_cannot_be_opened_is_not_read_as_empty(tmp_path: Path):
+    """The caller would save its one change over everything in it."""
+    if os.geteuid() == 0:
+        pytest.skip("root opens anything")
+    path = tmp_path / "notes.json"
+    files.write_json(path, {"TSE:ABC": "keep"})
+    path.chmod(0)
+    with pytest.raises(PermissionError):
+        paths.read_json(path)

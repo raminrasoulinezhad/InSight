@@ -172,7 +172,7 @@ def load_watchlist(config_path: Path) -> dict[str, Any]:
     aside, the next start would seed the sample list in its place, and saving
     over it would lose the user's companies."""
     try:
-        cfg: dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
+        cfg: dict[str, Any] = json.loads(files.read_text(config_path))
     except ValueError as e:
         raise ValueError(f"{config_path} cannot be read ({e}); fix or restore it") from e
     return cfg

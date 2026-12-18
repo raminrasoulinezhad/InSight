@@ -398,7 +398,7 @@ class EdgarClient:
         path = self._cache / name
         if path.exists() and time.time() - path.stat().st_mtime < 86400:
             try:
-                return json.loads(path.read_text())
+                return json.loads(files.read_text(path))
             except ValueError:
                 pass
         data = self.get_json(url)

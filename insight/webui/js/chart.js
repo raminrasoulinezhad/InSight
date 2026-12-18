@@ -153,3 +153,15 @@ function goToChart(exch, ticker){
   syncControls();
   load();
 }
+
+VIEWS.chart = {
+  what: "the watchlist",
+  async load(){
+    // The company list is the whole watchlist at any range, so a chart open
+    // reuses whatever the Companies tab already loaded.
+    if (STATE.data) return;
+    const d = await getJson("/api/data?days=14");
+    indexCompanies(d); STATE.data = d;
+  },
+  render: renderChart,
+};
