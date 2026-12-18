@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from importlib import resources
 from pathlib import Path
@@ -126,7 +127,9 @@ def _connectors_for(
     return connectors
 
 
-def _fetch(creds: PersonCredentials, connector: Connector) -> tuple[Account, ...]:
+def _fetch(
+    creds: PersonCredentials, connector: Connector, signing_in: AbstractContextManager[object]
+) -> tuple[Account, ...]:
     """Log in and fetch one person's accounts at one broker.
 
     A failure is re-raised as the same error type, prefixed with whose login it
@@ -134,7 +137,8 @@ def _fetch(creds: PersonCredentials, connector: Connector) -> tuple[Account, ...
     alone does not say which token to renew.
     """
     try:
-        connector.authenticate()
+        with signing_in:
+            connector.authenticate()
         return connector.fetch_accounts()
     except ConnectorError as exc:
         institution = connector.institution.value.capitalize()
@@ -146,6 +150,7 @@ def live_people(
     token_store: TokenStore,
     otp_for: OtpFor | None = None,
     report: ProgressFn | None = None,
+    signing_in: AbstractContextManager[object] | None = None,
 ) -> tuple[Person, ...]:
     """Authenticate and fetch every configured person's accounts.
 
@@ -157,6 +162,9 @@ def live_people(
     fetch (and once more on completion) so a page can show a loading bar. Every
     connector is built up front so ``total`` is known before the first network
     call.
+
+    ``signing_in`` is held around each login until its new token is saved, so the
+    app can wait for that before it closes: a Questrade token works only once.
     """
     # Flatten to (person, connector) jobs up front so the progress total is the
     # full count of fetches before any I/O begins.
@@ -174,7 +182,7 @@ def live_people(
         if report is not None:
             institution = connector.institution.value.capitalize()
             report(done, total, f"Fetching {creds.display_name} — {institution}")
-        for account in _fetch(creds, connector):
+        for account in _fetch(creds, connector, signing_in or nullcontext()):
             # A joint account shows up in both holders' logins with the same
             # number; counting it under each would double it in every total.
             key = (account.institution, account.id)

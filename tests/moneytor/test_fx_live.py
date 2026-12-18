@@ -104,8 +104,8 @@ def test_snapshot_drives_conversion() -> None:
     assert converted == Money.of("130.00", CAD)
 
 
-@pytest.mark.parametrize("rate", [0.0001, 0.79, 2.01, 139.5, -1.36])
-def test_fetch_rejects_rates_no_real_market_would_quote(rate: float) -> None:
+@pytest.mark.parametrize("rate", [0.0001, 0.79, 2.01, 139.5, -1.36, "NaN"])
+def test_fetch_rejects_rates_no_real_market_would_quote(rate: float | str) -> None:
     # A misread response (cents for dollars, an inverted pair) would otherwise
     # revalue every USD holding; keeping the previous rate is safer.
     client = _client(lambda r: httpx.Response(200, json={"rates": {"CAD": rate}}))

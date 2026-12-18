@@ -530,3 +530,59 @@ def test_a_graphql_network_failure_is_a_connector_error(tmp_path: Path) -> None:
     connector.authenticate()
     with pytest.raises(ConnectorError, match="GraphQL Accounts failed"):
         connector.fetch_accounts()
+
+
+def test_pages_that_never_end_are_an_error(tmp_path: Path) -> None:
+    asked = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        if "graphql" in request.url.path:
+            asked += 1
+            page = {"pageInfo": {"hasNextPage": True, "endCursor": f"c{asked}"}, "edges": []}
+            return httpx.Response(200, json={"data": {"identity": {"accounts": page}}})
+        return httpx.Response(200, json={"access_token": "a", "identity_canonical_id": "i"})
+
+    connector = _connector(handler, tmp_path)
+    connector.authenticate()
+    with pytest.raises(ConnectorError, match="last page"):
+        connector.fetch_accounts()
+    assert asked == 200
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_a_busy_broker_is_not_sent_the_password(status: int) -> None:
+    tokens = MemoryTokens()
+    tokens.save("wealthsimple", "casey", "session")
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["grant_type"])
+        return httpx.Response(status)
+
+    connector = WealthsimpleConnector(
+        "casey",
+        "casey@example.com",
+        Secret("pw"),
+        tokens,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(ConnectorError):
+        connector.authenticate()
+    assert sent == ["refresh_token"]
+
+
+def test_an_access_token_never_shows_in_an_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"access_token": "private\ntoken"})
+
+    connector = WealthsimpleConnector(
+        "casey",
+        "casey@example.com",
+        Secret("pw"),
+        MemoryTokens(),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(ConnectorError) as caught:
+        connector.authenticate()
+    assert "private" not in str(caught.value)

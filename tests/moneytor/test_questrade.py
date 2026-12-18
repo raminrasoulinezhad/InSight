@@ -403,3 +403,45 @@ def test_network_failure_during_fetch_is_a_connector_error(tmp_path: Path) -> No
     connector.authenticate()
     with pytest.raises(ConnectorError, match="request to v1/accounts failed"):
         connector.fetch_accounts()
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        "https://example.com/",
+        "http://api01.iq.questrade.com/",
+        "https://questrade.com.example.com/",
+        "https://notquestrade.com/",
+        "https://user@api01.iq.questrade.com/",
+        "https://api01.iq.questrade.com:8443/",
+        "",
+        None,
+    ],
+)
+def test_the_access_token_goes_to_questrade_only(tmp_path: Path, server: object) -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        return httpx.Response(
+            200, json={"access_token": "a", "refresh_token": "fresh", "api_server": server}
+        )
+
+    connector = _connector(tmp_path, handler)
+    with pytest.raises(AuthError, match="not its own"):
+        connector.authenticate()
+    assert asked == ["login.questrade.com"]
+
+
+def test_a_new_token_is_kept_even_when_the_rest_of_the_answer_is_bad() -> None:
+    tokens = MemoryTokens()
+    answer = httpx.Response(200, json={"refresh_token": "fresh"})
+    connector = QuestradeConnector(
+        "casey",
+        "seed",
+        tokens,
+        client=httpx.Client(transport=httpx.MockTransport(lambda _: answer)),
+    )
+    with pytest.raises(AuthError, match="missing expected"):
+        connector.authenticate()
+    assert tokens.get("questrade", "casey") == "fresh"

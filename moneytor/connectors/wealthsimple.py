@@ -46,7 +46,7 @@ from moneytor.domain.enums import AccountType, AssetClass, Currency, Institution
 from moneytor.domain.models import Account, Holding
 from moneytor.domain.money import Money
 
-from ._parse import account_type_for, to_decimal, to_money
+from ._parse import account_type_for, to_decimal, to_money, to_text
 from .errors import AuthError, ConnectorError, FetchError, RateLimitError
 from .tokens import TokenStore
 
@@ -57,6 +57,8 @@ _GRAPHQL_URL = "https://my.wealthsimple.com/graphql"
 _GRAPHQL_VERSION = "12"
 _INSTITUTION_KEY = Institution.WEALTHSIMPLE.value
 _OTP_HEADER = "x-wealthsimple-otp"
+_SPENT = frozenset({400, 401, 403})  # how a stored session is refused
+_MAX_PAGES = 200
 _WS_CLIENT_HEADER = "@wealthsimple/wealthsimple"
 _CLIENT_SCOPE = "invest.read trade.read tax.read"
 # Public client id used by the community-reverse-engineered Wealthsimple API.
@@ -192,10 +194,12 @@ class WealthsimpleConnector:
                 "client_id": _CLIENT_ID,
             }
         )
-        if response.status_code == httpx.codes.OK:
-            self._store_session(response.json())
-            return True
-        return False
+        if response.status_code in _SPENT:
+            return False
+        # Busy or broken. Sending the password, and asking for a code, would not help.
+        self._raise_for_status(response)
+        self._store_session(response.json())
+        return True
 
     def _password_login(self) -> None:
         body = {
@@ -251,7 +255,9 @@ class WealthsimpleConnector:
                 },
             )
         except httpx.HTTPError as exc:
-            raise FetchError(f"Wealthsimple token-info request failed: {exc}.") from exc
+            raise FetchError(
+                f"Wealthsimple token-info request failed: {type(exc).__name__}."
+            ) from exc
         self._raise_for_status(response)
         data = response.json()
         identity = data.get("identity_canonical_id") if isinstance(data, dict) else None
@@ -264,7 +270,7 @@ class WealthsimpleConnector:
         try:
             return self._client.post(f"{self._base_url}{_TOKEN_PATH}", json=body, headers=headers)
         except httpx.HTTPError as exc:
-            raise FetchError(f"Wealthsimple auth request failed: {exc}.") from exc
+            raise FetchError(f"Wealthsimple auth request failed: {type(exc).__name__}.") from exc
 
     # -- fetch -------------------------------------------------------------- #
 
@@ -282,18 +288,28 @@ class WealthsimpleConnector:
         balances = self._balances_by_account(open_ids)
         return tuple(self._build_account(n, positions, balances) for n in open_accounts)
 
-    def _account_nodes(self, identity: str) -> list[dict[str, Any]]:
+    def _all_pages(
+        self, operation: str, query: str, variables: dict[str, Any], *path: str
+    ) -> list[dict[str, Any]]:
+        """Every node of a list that comes in pages."""
         nodes: list[dict[str, Any]] = []
         cursor: str | None = None
-        while True:
-            data = self._graphql(
-                "Accounts", _ACCOUNTS_QUERY, {"identityId": identity, "cursor": cursor}
-            )
-            connection = _nested(data, "identity", "accounts")
+        for _ in range(_MAX_PAGES):
+            data = self._graphql(operation, query, {**variables, "cursor": cursor})
+            connection = _nested(data, *path)
             nodes.extend(_edge_nodes(connection))
-            cursor = _next_cursor(connection)
-            if cursor is None:
+            following = _next_cursor(connection)
+            if following is None:
                 return nodes
+            if following == cursor:
+                break
+            cursor = following
+        raise FetchError(f"Wealthsimple GraphQL {operation} never reached its last page.")
+
+    def _account_nodes(self, identity: str) -> list[dict[str, Any]]:
+        return self._all_pages(
+            "Accounts", _ACCOUNTS_QUERY, {"identityId": identity}, "identity", "accounts"
+        )
 
     def _positions_by_account(self, identity: str) -> dict[str, list[Holding]]:
         nodes = self._position_nodes(identity)
@@ -309,19 +325,12 @@ class WealthsimpleConnector:
         return grouped
 
     def _position_nodes(self, identity: str) -> list[dict[str, Any]]:
-        nodes: list[dict[str, Any]] = []
-        cursor: str | None = None
-        while True:
-            data = self._graphql(
-                "Positions",
-                _POSITIONS_QUERY,
-                {"identityId": identity, "currency": Currency.CAD.value, "cursor": cursor},
-            )
-            connection = _nested(data, "identity", "financials", "current", "positions")
-            nodes.extend(_edge_nodes(connection))
-            cursor = _next_cursor(connection)
-            if cursor is None:
-                return nodes
+        return self._all_pages(
+            "Positions",
+            _POSITIONS_QUERY,
+            {"identityId": identity, "currency": Currency.CAD.value},
+            "identity", "financials", "current", "positions",
+        )  # fmt: skip
 
     def _high_52w_by_security(self, security_ids: list[str]) -> dict[str, Decimal]:
         """52-week-high price per security id (one fundamentals call each).
@@ -367,7 +376,7 @@ class WealthsimpleConnector:
         cash, extra_cash = self._map_cash(balances.get(account_id, []))
         holdings = tuple(positions.get(account_id, ())) + extra_cash
         return Account(
-            id=account_id,
+            id=to_text(account_id),
             person_id=self._person_id,
             institution=Institution.WEALTHSIMPLE,
             account_type=account_type_for(_ACCOUNT_TYPES, node.get("type"), "Wealthsimple"),
@@ -378,18 +387,18 @@ class WealthsimpleConnector:
     def _map_position(self, node: dict[str, Any], highs: dict[str, Decimal]) -> Holding:
         security = _nested(node, "security")
         stock = _nested(security, "stock")
-        symbol = stock.get("symbol") or security.get("id") or "UNKNOWN"
+        symbol = to_text(stock.get("symbol") or security.get("id")) or "UNKNOWN"
         market_value = _money_or_zero(node.get("totalValue"), "position.totalValue")
         high = highs.get(_security_id(node))
-        exchange = str(stock.get("primaryExchange") or "")
+        exchange = to_text(stock.get("primaryExchange"))
         # Positions are requested in CAD, so market_value is converted for us.
         # fundamentals.high52Week is not — SecurityMarketData takes no currency
         # and answers in the security's own, so tag it from the listing venue.
         # Unknown venue: fall back to the position currency, as before.
         high_currency = currency_for_exchange(exchange) or market_value.currency
         return Holding(
-            symbol=str(symbol),
-            name=str(stock.get("name") or ""),
+            symbol=symbol,
+            name=to_text(stock.get("name")),
             exchange=exchange,
             asset_class=_SECURITY_TYPES.get(str(security.get("securityType")), AssetClass.OTHER),
             quantity=to_decimal(node.get("quantity", 0), "position.quantity"),
@@ -444,13 +453,14 @@ class WealthsimpleConnector:
                 json={"operationName": operation, "query": query, "variables": variables},
             )
         except httpx.HTTPError as exc:
-            raise FetchError(f"Wealthsimple GraphQL {operation} failed: {exc}.") from exc
+            raise FetchError(
+                f"Wealthsimple GraphQL {operation} failed: {type(exc).__name__}."
+            ) from exc
         self._raise_for_status(response)
         payload = response.json()
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict):
-            errors = payload.get("errors") if isinstance(payload, dict) else payload
-            raise FetchError(f"Wealthsimple GraphQL {operation} returned errors: {errors!r}.")
+            raise FetchError(f"Wealthsimple GraphQL {operation} returned errors.")
         return data
 
     @staticmethod

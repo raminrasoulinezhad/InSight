@@ -7,14 +7,12 @@
 """How the Tax fit column words a :class:`~moneytor.tax.fit.TaxFit`.
 
 Pure string-building, kept apart from the view-model so the wording can be
-read (and tested) in one place. Tooltips are rich text; anything user-supplied
-(person names) is escaped.
+read (and tested) in one place. Plain text: the page escapes it.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
-from html import escape
 
 from moneytor.domain.money import Money
 from moneytor.tax.fit import (
@@ -31,10 +29,10 @@ HEADER_TIP = (
     "account would save — at the income range chosen in Settings → Taxes."
 )
 _SET_BRACKET = "Choose an income range in Settings → Taxes to see priorities."
-_GAINS = "Capital gains: taxed only in Margin &amp; Cash, on half the gain, when sold."
+_GAINS = "Capital gains: taxed only in Margin & Cash, on half the gain, when sold."
 _NO_SORT = Decimal(-1)
 _SHOWN_ACCOUNTS = (
-    (AccountKind.REGULAR, "Margin &amp; Cash"),
+    (AccountKind.REGULAR, "Margin & Cash"),
     (AccountKind.TFSA, "TFSA / FHSA"),
     (AccountKind.RRSP, "RRSP"),
 )
@@ -74,14 +72,17 @@ def sort_key(fit: TaxFit | None) -> Decimal:
     return fit.benefit
 
 
-def tooltip_html(fit: TaxFit | None, value: Money, *, private: bool) -> str:
-    """The hover text: the reasoning behind the cell, with figures.
+def detail(fit: TaxFit | None, value: Money, *, private: bool) -> list[str]:
+    """The reasoning behind the cell, with figures, one line each.
 
-    In private mode dollar amounts are left out; rates and yields stay.
+    In private mode only the kind of income and its yield are left: the tax rates
+    beside a person's name give their income range away.
     """
     if fit is None:
-        return ""
-    lines = [f"<b>{_KIND_NAMES[fit.kind]}</b>{_income_note(fit)}"]
+        return []
+    lines = [f"{_KIND_NAMES[fit.kind]}{_income_note(fit)}"]
+    if private:
+        return [*lines, "Tax figures are hidden in private mode."]
     if fit.kind is TaxKind.GIC:
         lines += _gic_lines(fit)
     elif fit.kind is TaxKind.UNKNOWN:
@@ -89,7 +90,7 @@ def tooltip_html(fit: TaxFit | None, value: Money, *, private: bool) -> str:
     elif fit.kind is TaxKind.CASH:
         lines.append("Interest earned on cash balances isn't reported by the brokers.")
     elif fit.bracket is not None and fit.priority is not None:
-        lines += _priced_lines(fit, value, private=private)
+        lines += _priced_lines(fit, value)
     if fit.kind is TaxKind.TRUST:
         lines.append(
             "Distributions are treated as income here, which overstates the tax "
@@ -103,11 +104,11 @@ def tooltip_html(fit: TaxFit | None, value: Money, *, private: bool) -> str:
         TaxKind.OTHER,
     ):
         lines.append(_GAINS)
-    if fit.tax_now is not None and fit.kind not in (TaxKind.CASH, TaxKind.UNKNOWN) and not private:
+    if fit.tax_now is not None and fit.kind not in (TaxKind.CASH, TaxKind.UNKNOWN):
         lines.append(f"Estimated yearly tax as held today: ≈ {fit.tax_now.format()}")
     if fit.bracket is None and fit.kind not in (TaxKind.CASH, TaxKind.UNKNOWN):
         lines.append(_SET_BRACKET)
-    return "<br>".join(lines)
+    return lines
 
 
 # --------------------------------------------------------------------------- #
@@ -121,18 +122,18 @@ def _income_note(fit: TaxFit) -> str:
     return f" — yield {paid:.2%}" if paid else ""
 
 
-def _priced_lines(fit: TaxFit, value: Money, *, private: bool) -> list[str]:
+def _priced_lines(fit: TaxFit, value: Money) -> list[str]:
     assert fit.bracket is not None and fit.benefit is not None and fit.priority is not None
-    who = escape(fit.holder or "")
+    who = fit.holder or ""
     income_range = fit.bracket.label[0].lower() + fit.bracket.label[1:]
     lines = [f"Yearly tax on its income at {who}'s income ({income_range}):"]
     for account, name in _SHOWN_ACCOUNTS:
         rate = yearly_tax(fit.income, account, fit.bracket)
         if rate == 0:
-            lines.append(f"&nbsp;&nbsp;{name}: none")
+            lines.append(f"  {name}: none")
             continue
-        amount = "" if private else f" (≈ {(value * rate).quantize().format()})"
-        lines.append(f"&nbsp;&nbsp;{name}: {rate:.2%} of value{amount}")
+        amount = f" (≈ {(value * rate).quantize().format()})"
+        lines.append(f"  {name}: {rate:.2%} of value{amount}")
     lines.append(_verdict(fit.benefit, fit.priority, fit.income))
     return lines
 
@@ -166,11 +167,10 @@ def _gic_lines(fit: TaxFit) -> list[str]:
         return ["Its account type is unknown, so the after-tax comparison can't be made."]
     lines = ["A dividend beats it after tax, in the same account, above:"]
     for c in fit.gic:
-        account = "Margin &amp; Cash" if c.account is AccountKind.REGULAR else c.account.value
+        account = "Margin & Cash" if c.account is AccountKind.REGULAR else c.account.value
         lines.append(
-            f"&nbsp;&nbsp;{escape(c.person)}'s {account}: Canadian {c.cdn_dividend:.2%}"
-            f" · US {c.us_dividend:.2%}"
+            f"  {c.person}'s {account}: Canadian {c.cdn_dividend:.2%} · US {c.us_dividend:.2%}"
         )
     if any(c.account is AccountKind.REGULAR for c in fit.gic):
-        lines.append("Interest is taxed every year, at the full rate, in Margin &amp; Cash.")
+        lines.append("Interest is taxed every year, at the full rate, in Margin & Cash.")
     return lines

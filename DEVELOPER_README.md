@@ -792,6 +792,14 @@ something that keeps cookies, take `data-key` from the reply, then send it as
 | `GET /api/session` | 200 while the session lasts; for a page to ask on a timer |
 | `POST /api/lock` | End every session |
 | `GET /api/security`, `POST …/passphrase`, `POST …/ask` | The Security page in Settings |
+| `GET /api/portfolio?accounts=&q=&sort=&dir=` | Cards, holdings, people, how fresh it is |
+| `GET /api/portfolio/slices?mode=&accounts=` | One donut: labels and fractions |
+| `POST /api/portfolio/refresh`, `GET …/refresh/status` | Fetch the balances (409 while running); progress, error, and the login waiting for a code |
+| `POST /api/portfolio/otp` | That code, or an empty one to cancel |
+| `GET,POST /api/portfolio/settings` | Display currency, each person's income range |
+| `GET,POST,DELETE /api/portfolio/people` | Broker logins; secrets are never sent back |
+| `POST /api/portfolio/private` | Hide amounts; showing them again takes the passphrase |
+| `POST /api/portfolio/report` | PDF or Markdown download |
 | `GET /api/data?months=N` | Companies view, filtered to the window |
 | `GET /api/insiders` | Insiders view (`/api/people` is the pre-rename alias) |
 | `GET /api/search?q=` | Issuer-name candidates |
@@ -886,6 +894,35 @@ advances once a channel actually delivered — a transient outage retries.
   body (`#N`) and is appended to `notifications.log` (JSONL, append-only): index,
   timestamp, target, message lines, per-channel outcome. The next index derives
   from the log itself, and logging is best-effort.
+
+---
+
+## Portfolio (`portfolio/`)
+
+Balances from Questrade and Wealthsimple, for a family. The maths is in `moneytor/`; this
+part keeps the logins, runs the refresh and decides what the page may see. There is no tab
+for it yet.
+
+- **Where it lives.** The vault has the logins, the rotating tokens and the choices.
+  `portfolio/snapshot.enc` has the last balances, encrypted with the same key. Both are in
+  the per-OS folder and do not move with the records. `sectors.json` and `listings.json`
+  there are optional corrections, plain text, with tickers only.
+- **One refresh at a time**, in a slot of its own, and no login can change during it. New
+  data replaces the old in one step; any failure leaves the old on screen, and the error
+  says whose login it was.
+- **Wealthsimple's code.** The refresh stops and `refresh/status` has `needs_otp`, with an
+  id. Any signed-in window may answer; the first one wins. It gives up after 5 minutes.
+- **Private mode is kept by the server:** amounts, share counts and income ranges are not
+  in any reply. Neither is the price of a GIC or bond, which is what it is worth. Shares
+  of the whole are whole percents then: with more digits, whole share counts at public
+  prices fit only one portfolio. It hides amounts from someone looking at the page. A
+  patient person with many of its replies may still estimate them.
+- **Closing waits for a sign-in** under way, up to about two minutes, and ignores further
+  signals: the old Questrade token is spent, and the new one must be saved.
+- **Coming from MoneyTor:** close both apps and run `insight --import-moneytor FOLDER`. It
+  shows counts, asks, copies what is not here yet with the tokens last, and reads it back.
+  The old folder is not changed. From then on refresh in InSight only: a Questrade token
+  works once.
 
 ---
 
@@ -1017,6 +1054,7 @@ insight/
   llm.py              routes one LLM call across the free-tier keys turned on
   ai.py               which LLM keys are on; keys typed in Settings go in the vault
   vault.py            passwords and keys, encrypted; the key is in the OS keychain
+  portfolio/          the family's portfolio: logins, refresh, what the page gets, import
   auth.py             sessions, launcher tickets, the passphrase
   claude_code.py      the user's `claude` CLI as an interview engine
   settings.py         theme preferences; kept apart from notify.json
@@ -1033,7 +1071,7 @@ moneytor/         the portfolio engine; imports nothing of `insight` (a test che
                   where tokens are kept (`TokenStore`)
   service.py      log in and fetch everyone's accounts; the demo portfolio
   persistence/    last portfolio (encrypted by the functions the app passes in), choices
-  presentation/   rows, donut slices, search and tax text for the page
+  presentation/   rows, donut slices, sorting, search and tax text for the page
   reporting/      the portfolio as Markdown or PDF
   config/         reads an old MoneyTor `.env`, for importing it once
 ```

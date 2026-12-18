@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 from moneytor.formatting import format_asset_class, format_quantity
@@ -19,6 +20,12 @@ __all__ = ["build_report", "render_markdown"]
 
 def _pct(fraction: Decimal) -> str:
     return f"{float(fraction) * 100:.1f}%"
+
+
+def _plain(text: str) -> str:
+    """A broker's or person's text with nothing that Markdown would act on: a name
+    could otherwise load a picture from somewhere when the report is opened."""
+    return re.sub(r"([\\`*_\[\]<>|!#])", r"\\\1", text)
 
 
 def render_markdown(report: ReportModel) -> str:
@@ -39,7 +46,7 @@ def render_markdown(report: ReportModel) -> str:
 
     lines += ["## By Person", ""]
     for person in report.people:
-        lines.append(f"### {person.name} — {person.value.format()}")
+        lines.append(f"### {_plain(person.name)} — {person.value.format()}")
         for account in person.accounts:
             lines.append(f"- {account.label}: {account.value.format()}")
         lines.append("")
@@ -53,7 +60,8 @@ def render_markdown(report: ReportModel) -> str:
     for holding in report.holdings:
         quantity = format_quantity(holding.quantity)
         lines.append(
-            f"| {holding.symbol} | {holding.name} | {holding.sector or '—'} "
+            f"| {_plain(holding.symbol)} | {_plain(holding.name)} "
+            f"| {_plain(holding.sector) or '—'} "
             f"| {format_asset_class(holding.asset_class)} | {quantity} "
             f"| {holding.value.format()} | {_pct(holding.allocation)} |"
         )

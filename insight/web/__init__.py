@@ -17,13 +17,29 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp
 
 from .. import errors
-from . import access, alarms, companies, fetching, insiders, interviews, pages, settings, stakes
+from ..portfolio import service
+from . import (
+    access,
+    alarms,
+    companies,
+    fetching,
+    insiders,
+    interviews,
+    pages,
+    portfolio,
+    settings,
+    stakes,
+)
 from .replies import reply
 from .security import Guard
 
 
 def _bad_body(_request: Request, _exc: Exception) -> Response:
     return reply(400, ok=False, msg="bad request")
+
+
+def _refused(_request: Request, exc: Exception) -> Response:
+    return reply(409 if isinstance(exc, service.Busy) else 400, ok=False, msg=str(exc))
 
 
 def _no_page(_request: Request, exc: Exception) -> Response:
@@ -41,10 +57,12 @@ def create_app() -> ASGIApp:
     options: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(**options, redirect_slashes=False)
     for topic in (
-        access, pages, companies, insiders, fetching, interviews, stakes, alarms, settings
+        access, pages, companies, insiders, fetching, interviews, stakes, alarms, settings,
+        portfolio,
     ):  # fmt: skip
         app.include_router(topic.router)
     app.add_exception_handler(RequestValidationError, _bad_body)
+    app.add_exception_handler(errors.UserError, _refused)
     app.add_exception_handler(HTTPException, _no_page)
     app.add_exception_handler(Exception, _broke)
     return Guard(app)

@@ -32,7 +32,7 @@ def _latin1(text: str) -> str:
 
 
 def _line(pdf: FPDF, text: str, height: float = 6.0) -> None:
-    pdf.cell(0, height, text=text, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(0, height, text=_latin1(text), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
 
 def render_pdf(report: ReportModel) -> bytes:
@@ -76,7 +76,7 @@ def render_pdf(report: ReportModel) -> bytes:
         for holding in report.holdings:
             quantity = format_quantity(holding.quantity)
             row = table.row()
-            row.cell(holding.symbol)
+            row.cell(_latin1(holding.symbol))
             row.cell(_latin1(holding.name))
             row.cell(_latin1(holding.sector or "-"))
             row.cell(format_asset_class(holding.asset_class))

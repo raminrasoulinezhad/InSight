@@ -27,11 +27,16 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
+import signal
 import sys
 import threading
 import webbrowser
+from pathlib import Path
+from typing import Any
 
 from . import __version__, auth, errors, files, instance, paths, storage, vault, window
+from .portfolio import import_old, service
 from .web.server import Server
 
 
@@ -72,6 +77,33 @@ def _recover(new_passphrase: bool) -> int:
     return 0
 
 
+def _import_moneytor(folder: Path) -> int:
+    """In a terminal, with InSight closed: a refresh in it could use a token meanwhile."""
+    try:
+        folder = folder.expanduser().resolve()
+        print("Found in MoneyTor: " + ", ".join(import_old.read(folder).summary()) + ".")
+        print(
+            "This copies what InSight does not have yet into its encrypted store. MoneyTor's\n"
+            "files stay as they are. Afterwards refresh only in InSight: a Questrade token\n"
+            "works once, so the first refresh here ends MoneyTor's."
+        )
+        if input("Is MoneyTor closed, and shall I copy them? Type yes: ").strip().lower() != "yes":
+            print("Nothing was copied.")
+            return 1
+        # Read again: MoneyTor may have been open, and used a token, until now.
+        added, left_out = import_old.bring_in(import_old.read(folder))
+        print(f"Done. People added: {added}.")
+        if left_out:
+            print(
+                f"Broker sessions not copied: {left_out}. InSight has its own, or another login "
+                "for that person."
+            )
+    except errors.UserError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="InSight insider-transaction app.")
     ap.add_argument(
@@ -96,6 +128,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="enter the recovery key when this computer's keychain has lost its copy, then exit",
     )
+    ap.add_argument(
+        "--import-moneytor",
+        type=Path,
+        metavar="FOLDER",
+        help="copy the logins and balances of the MoneyTor in FOLDER, then exit",
+    )
     args = ap.parse_args(argv)
     if args.reset_passphrase or args.recovery_key:
         return _recover(args.reset_passphrase)
@@ -104,17 +142,49 @@ def main(argv: list[str] | None = None) -> int:
     claimed = instance.claim()
     if claimed is None:
         print(
-            "InSight is already running but not answering. Close it (or end its process), "
-            "then try again.",
+            "InSight is already running but not answering. If you just closed it, it may be "
+            "finishing a broker sign-in: wait two minutes before you end its process.",
             file=sys.stderr,
         )
         return 1
+    if args.import_moneytor:
+        if isinstance(claimed, instance.Running):
+            print("Close InSight first, then run this again.", file=sys.stderr)
+            return 1
+        return _import_moneytor(args.import_moneytor)
     if isinstance(claimed, instance.Running):
         return _open_running(claimed, args)
+    # Logging out, `kill` and closing the terminal close it like Ctrl+C, so that a
+    # broker login under way can save its new token.
+    closing: dict[str, Any] = {
+        "SIGINT": signal.default_int_handler,
+        "SIGTERM": signal.default_int_handler,
+    }
+    if signal.getsignal(getattr(signal, "SIGHUP", signal.SIGTERM)) != signal.SIG_IGN:
+        closing["SIGHUP"] = _terminal_gone  # not under `nohup`, which says to go on
+    before = _on_signals(closing)
     try:
         return _serve(args)
     finally:
         instance.withdraw()
+        _on_signals(before)
+
+
+def _on_signals(actions: dict[str, Any]) -> dict[str, Any]:
+    """Set what each signal does, where there is one. Returns what they did before."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    return {
+        name: signal.signal(getattr(signal, name), action)
+        for name, action in actions.items()
+        if hasattr(signal, name)
+    }
+
+
+def _terminal_gone(*_: object) -> None:
+    # Printing would fail from now on, and stop the closing halfway.
+    sys.stdout = sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+    raise KeyboardInterrupt
 
 
 def _encrypt_old_secrets() -> None:
@@ -187,10 +257,13 @@ def _serve(args: argparse.Namespace) -> int:
             server.wait()
     except KeyboardInterrupt:
         print("\nShutting down.")
+    # Once is enough: a second signal would end it before a broker login is saved.
+    _on_signals(dict.fromkeys(("SIGINT", "SIGTERM", "SIGHUP"), signal.SIG_IGN))
     # First, so a launch from here on waits for this copy to end and starts its
     # own server, rather than opening a window on this one.
     instance.withdraw()
     server.stop()
+    service.live.stop()
     if chrome:
         # The browser has exited, so its caches are safe to drop. Doing it here
         # keeps the profile self-managing: nobody has to discover a cleanup
