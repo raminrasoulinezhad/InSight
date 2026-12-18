@@ -16,7 +16,7 @@ Deliberately separate from notify.json: that holds notification credentials and
 alarm state, this holds harmless display preferences, and mixing the two would
 put a UI toggle in the same file as an SMTP password.
 
-THEMES must stay in step with the [data-theme="…"] blocks in webui/index.html —
+THEMES must stay in step with the [data-theme="…"] blocks in webui/css/themes.css —
 an id here with no stylesheet block yields an app painted with default colours.
 The UI test suite asserts the two lists match.
 """

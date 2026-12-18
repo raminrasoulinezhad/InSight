@@ -104,8 +104,15 @@ data services.
 - **Language:** Python ≥3.12, strict type hints on the pure core.
 - **Scrapers:** Playwright + playwright-stealth for SEDI (headful, persistent
   profile; it is CAPTCHA-walled). EDGAR is plain HTTP.
-- **UI:** one self-contained `insight/webui/index.html` (vanilla JS) served by
-  FastAPI + uvicorn (one worker, loopback). No build step, no frontend deps.
+- **UI:** `insight/webui/` (vanilla JS): `index.html`, `css/`, and one script per
+  tab in `js/`, served by FastAPI + uvicorn (one worker, loopback). Plain scripts
+  sharing one global scope, loaded in the order index.html lists. No build step,
+  no frontend deps. Each tab registers itself in `VIEWS` (`js/core.js`): what it
+  loads, how it renders, whether it uses the shared filter row.
+- **The page runs only its own scripts** (the policy in `web/security.py`), so no
+  inline script or `on…=` attribute works. It still builds HTML from strings:
+  every value from a filing, a search, an AI or a note goes through `esc()`, and
+  a link out through `extLink()`. `test_hostile_names…` checks every tab.
 - **Storage:** plain JSON in a per-user app folder (`paths.py`). Each scrape writes
   a dated snapshot; `store.py` folds them **once** into a deduplicated `store.json`
   and thereafter reads only genuinely new snapshots, so startup never re-parses a
@@ -259,7 +266,7 @@ reload, Python edits need an app restart.
   (`_extract_tickers`, `_no_insider_page_kind`, `_row_to_record`, …). Test
   parsing/math/aggregation; don't unit-test the live fetch.
 - **UI logic is tested too** (`tests/webui/`, Node's built-in runner — still no
-  frontend deps). The harness evaluates the real `index.html` in a `node:vm`, so
+  frontend deps). The harness evaluates the real `webui/js` files in a `node:vm`, so
   new pure UI logic (formatting, geometry, state machines) belongs there.
 - **Anything needing a real browser** (keyboard, focus, computed styles, layout)
   goes in `tests/test_e2e_browser.py`. Keep it small — it is ~6× slower than the
@@ -273,7 +280,7 @@ reload, Python edits need an app restart.
   request whose `Origin` is another site or whose `Host` is not this machine:
   any page in the browser can POST to 127.0.0.1, and DNS rebinding can read it.
 - **An unreadable JSON file is moved aside, never overwritten**
-  (`*.unreadable-<time>`). Every loader reads through `paths.read_json`, which
+  (`*.unreadable-<time>`), and one that is there but cannot be opened raises. Every loader reads through `paths.read_json`, which
   does this (`store.py` has its own check): each saves its file back after a
   change, so reading a damaged file as empty would erase notes, alarms or
   holdings. Snapshots are pruned once folded, so a store rebuild would hold
@@ -299,7 +306,7 @@ insight-scrape ──> batch.scrape_many ──> sedi.SediScraper / edgar.EdgarS
           app (HTTP) ──> aggregate.load_view / load_insiders_view
                             │  reads the store (cached), filters delisted + the window
                             ▼
-                      webui/index.html  (Companies / Insiders tabs, client-side search)
+                      webui/  (Companies / Insiders tabs, client-side search)
 ```
 
 ## Layout
@@ -338,7 +345,7 @@ insight/
   notify.py       alarms + notifications (email/ntfy), evaluated after each scrape
   models.py       InsiderTransaction schema + parsing helpers
   paths.py        per-user data/config/cache dirs (cross-platform)
-  webui/index.html  the single-page UI
+  webui/          the single-page UI: index.html, css/, js/ (one file per tab)
 tests/            pytest + tests/webui/ (Node) + test_e2e_browser.py (Playwright)
 ```
 
@@ -350,7 +357,7 @@ caching, storage).
 A theme is a `[data-theme="id"]` block re-declaring every CSS variable — nothing
 else in the stylesheet knows which is active, and **no colour may be hardcoded
 outside a theme block** (a literal can't be re-themed). Adding one means three
-edits that must agree: the stylesheet block, the `THEMES` array in
-`webui/index.html`, and `THEMES` in `insight/settings.py`. Tests enforce all three,
+edits that must agree: the block in `webui/css/themes.css`, the `THEMES` array in
+`webui/js/settings.js`, and `THEMES` in `insight/settings.py`. Tests enforce all three,
 plus that every theme declares the complete variable set — a missing variable
 silently inherits Dark's value — and WCAG contrast on text, accents and buy/sell.

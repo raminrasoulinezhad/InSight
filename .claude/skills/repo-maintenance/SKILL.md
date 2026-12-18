@@ -128,14 +128,14 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
   (`print` is the CLI's output in scrape, sedi, batch and interviews: not debt.)
 - UI functions and top-level consts used only at their definition:
   ```bash
-  f=insight/webui/index.html
+  f=$(mktemp); cat insight/webui/index.html insight/webui/js/*.js > $f
   { grep -oE '^\s*(async )?function [A-Za-z_$][A-Za-z0-9_$]*' $f | awk '{print $NF}'
     grep -oE '^const [A-Za-z_$][A-Za-z0-9_$]*' $f | awk '{print $2}'; } | sort -u | \
     while read n; do [ "$(grep -ow -- "$n" $f | wc -l)" -le 1 ] && echo "$n"; done; true
   ```
-- CSS classes defined in `<style>` and named nowhere else, and API routes
+- CSS classes defined in `webui/css/` and named nowhere else, and API routes
   (`path == "/api/..."`, also `path in (...)`) that no `fetch("/api/...")` in
-  `index.html` calls. `/api/people` is a documented alias: keep it.
+  `webui/js/` calls. `/api/people` is a documented alias: keep it.
 - **References hide in strings.** Before calling anything dead, grep its name
   as a string: template literals (`` `tl-${m.cls}` `` builds `tl-buy`), `data-*`
   attributes and delegated `closest(".x")` handlers, route strings,
@@ -157,7 +157,7 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
   `os.fdopen(fd, "w")` lines are that pattern already). Snapshots, caches and
   debug pages written once by one process are fine.
 - No colour literal outside a `[data-theme]` block (the theme tests check
-  variables, not literals): `grep -nE '#[0-9a-fA-F]{3,8}\b|rgba?\(' insight/webui/index.html | grep -v -- '--[a-z0-9-]*:'`.
+  variables, not literals): `grep -nE '#[0-9a-fA-F]{3,8}\b|rgba?\(' insight/webui/css/*.css insight/webui/js/*.js | grep -v -- '--[a-z0-9-]*:'`.
 - `do_GET/do_POST/do_DELETE` each start with `if self._refused():`.
 - `paths.RECORD_NAMES` names every file the app keeps beside the records and
   never a secret (`ai.json`, `notify-secrets.json`).
@@ -208,7 +208,7 @@ Write each finding as `[lane] file:line - what - evidence - fix - tier`.
   `uv sync`, ruff, format, mypy, pytest. A difference needs the owner's yes.
 
 ### H. Shape (report only)
-- `wc -l insight/*.py insight/webui/index.html | sort -n | tail -5` and
+- `wc -l insight/*.py insight/webui/*/* | sort -n | tail -5` and
   `uv run ruff check --select PLR0915 --statistics insight`. A split is T4:
   list it, never do it during maintenance.
 

@@ -906,7 +906,7 @@ Adding one means **three edits that must agree**, all test-enforced:
 1. a `[data-theme="id"]` block declaring **every** variable — a missing one
    silently inherits the Dark value, which is how a light theme grows one
    unreadable dark patch;
-2. an entry in the `THEMES` array in `webui/index.html` (id, name, description);
+2. an entry in the `THEMES` array in `webui/js/settings.js` (id, name, description);
 3. the id in `THEMES` in `settings.py`, which validates what gets saved.
 
 `tests/webui/theme.test.mjs` enforces: stylesheet and picker agree; every theme
@@ -987,7 +987,7 @@ insight/
   issuers.py          name -> issuer-candidate resolver (+ watchlist add / remove)
   paths.py            per-user data / config / profile dirs (cross-platform)
   companies.default.json  seed watchlist, copied to the app folder on first run
-  webui/index.html    the single-page UI
+  webui/              the single-page UI: index.html, css/, js/ (one file per tab)
 ```
 
 The editable watchlist and all output live in the per-user app folder, not the repo.
@@ -1025,12 +1025,12 @@ folder, and `refresh.do_refresh` is stubbed because the real job launches a brow
 
 ### 2. `tests/webui/` — UI logic (Node's built-in runner)
 
-All the app's interaction logic lives in `index.html`, so it gets its own suite —
+All the app's interaction logic lives in `webui/js/`, so it gets its own suite —
 on `node --test`, so there is still **no npm install, no `package.json`, no build
 step**.
 
-`harness.mjs` reads the real `index.html`, extracts its `<script>`, and evaluates
-it in a `node:vm` against a small DOM stub, so the tests exercise shipped code
+`harness.mjs` reads the scripts in the order the real `index.html` lists them and
+evaluates them in a `node:vm` against a small DOM stub, so the tests exercise shipped code
 rather than a copy. Two gotchas when writing them:
 
 - Top-level `function` declarations land on the vm context (`ctx`); `let`/`const`
