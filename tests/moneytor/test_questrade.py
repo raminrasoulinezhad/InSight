@@ -386,7 +386,10 @@ def test_cash_in_an_unsupported_currency_is_ignored(tmp_path: Path) -> None:
     ("status", "error"),
     [(401, AuthError), (500, ConnectorError)],
 )
-def test_api_errors_map_to_connector_errors(tmp_path: Path, status: int, error: type) -> None:
+def test_api_errors_map_to_connector_errors(
+    tmp_path: Path, status: int, error: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("moneytor.connectors.questrade.time.sleep", lambda _seconds: None)
     connector = _connector(tmp_path, _with({"/v1/accounts": httpx.Response(status, json={})}))
     connector.authenticate()
     with pytest.raises(error):
@@ -445,3 +448,37 @@ def test_a_new_token_is_kept_even_when_the_rest_of_the_answer_is_bad() -> None:
     with pytest.raises(AuthError, match="missing expected"):
         connector.authenticate()
     assert tokens.get("questrade", "casey") == "fresh"
+
+
+def test_a_passing_server_error_is_tried_again_and_a_lasting_one_says_where(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("moneytor.connectors.questrade.time.sleep", lambda _seconds: None)
+    failures = 2
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal failures
+        if request.url.path.endswith("/positions") and failures:
+            failures -= 1
+            return httpx.Response(500)
+        return _handler(request)
+
+    connector = _connector(tmp_path, handler)
+    connector.authenticate()
+    assert connector.fetch_accounts()
+    failures = 99
+    with pytest.raises(ConnectorError, match=r"^Questrade returned HTTP 500 \(positions\)\.$"):
+        connector.fetch_accounts()
+
+
+def test_a_failed_sign_in_is_not_repeated(tmp_path: Path) -> None:
+    """The token works once: the server may have spent it before it failed."""
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(500)
+
+    with pytest.raises(ConnectorError, match="sign-in"):
+        _connector(tmp_path, handler).authenticate()
+    assert asked == ["/oauth2/token"]

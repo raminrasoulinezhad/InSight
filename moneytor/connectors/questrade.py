@@ -49,9 +49,9 @@ from .tokens import TokenStore
 _LOG = logging.getLogger(__name__)
 _LOGIN_HOST = "https://login.questrade.com"
 # A refresh asks for every account, then its positions, balances and symbols.
-# Questrade answers 429 when that burst is too fast; wait and retry before
-# failing the whole fetch.
-_RATE_LIMIT_WAITS = (1.0, 2.0, 4.0)
+# Questrade answers 429 when that burst is too fast, and now and then a 5xx; wait
+# and retry before failing the whole fetch. Never the sign-in: its token works once.
+_RETRY_WAITS = (1.0, 2.0, 4.0)
 _INSTITUTION_KEY = Institution.QUESTRADE.value
 
 _ACCOUNT_TYPES: dict[str, AccountType] = {
@@ -208,7 +208,7 @@ class QuestradeConnector:
             raise FetchError(f"Questrade auth request failed: {type(exc).__name__}.") from exc
         if response.status_code in (httpx.codes.BAD_REQUEST, httpx.codes.UNAUTHORIZED):
             raise AuthError(f"Questrade rejected the refresh token (HTTP {response.status_code}).")
-        self._raise_for_status(response)
+        self._raise_for_status(response, "sign-in")
         return response.json()
 
     # -- fetch -------------------------------------------------------------- #
@@ -312,7 +312,7 @@ class QuestradeConnector:
 
     def _get(self, path: str, params: dict[str, str] | None = None) -> Any:
         assert self._session is not None  # guarded by callers
-        waits = iter(_RATE_LIMIT_WAITS)
+        waits, what = iter(_RETRY_WAITS), path.rsplit("/", 1)[-1]
         while True:
             try:
                 response = self._client.get(
@@ -324,20 +324,23 @@ class QuestradeConnector:
                 raise FetchError(
                     f"Questrade request to {path} failed: {type(exc).__name__}."
                 ) from exc
-            if response.status_code != httpx.codes.TOO_MANY_REQUESTS:
-                self._raise_for_status(response)
+            if (
+                response.status_code != httpx.codes.TOO_MANY_REQUESTS
+                and not response.is_server_error
+            ):
+                self._raise_for_status(response, what)
                 return response.json()
             try:
                 time.sleep(next(waits))
             except StopIteration:
-                self._raise_for_status(response)
+                self._raise_for_status(response, what)
 
     @staticmethod
-    def _raise_for_status(response: httpx.Response) -> None:
+    def _raise_for_status(response: httpx.Response, what: str) -> None:
         code = response.status_code
         if code == httpx.codes.UNAUTHORIZED:
             raise AuthError("Questrade rejected the credentials (401).")
         if code == httpx.codes.TOO_MANY_REQUESTS:
             raise RateLimitError("Questrade rate limit hit (429); retry later.")
         if code >= httpx.codes.BAD_REQUEST:
-            raise FetchError(f"Questrade returned HTTP {code}.")
+            raise FetchError(f"Questrade returned HTTP {code} ({what}).")
