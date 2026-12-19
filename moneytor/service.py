@@ -151,6 +151,7 @@ def live_people(
     otp_for: OtpFor | None = None,
     report: ProgressFn | None = None,
     signing_in: AbstractContextManager[object] | None = None,
+    failures: dict[tuple[str, Institution], ConnectorError] | None = None,
 ) -> tuple[Person, ...]:
     """Authenticate and fetch every configured person's accounts.
 
@@ -165,6 +166,9 @@ def live_people(
 
     ``signing_in`` is held around each login until its new token is saved, so the
     app can wait for that before it closes: a Questrade token works only once.
+
+    With ``failures``, a login that fails is noted there and the others go on. The
+    result is then not everything, and the caller must say so.
     """
     # Flatten to (person, connector) jobs up front so the progress total is the
     # full count of fetches before any I/O begins.
@@ -182,7 +186,14 @@ def live_people(
         if report is not None:
             institution = connector.institution.value.capitalize()
             report(done, total, f"Fetching {creds.display_name} — {institution}")
-        for account in _fetch(creds, connector, signing_in or nullcontext()):
+        try:
+            accounts = _fetch(creds, connector, signing_in or nullcontext())
+        except ConnectorError as exc:
+            if failures is None:
+                raise
+            failures[creds.person_id, connector.institution] = exc
+            continue
+        for account in accounts:
             # A joint account shows up in both holders' logins with the same
             # number; counting it under each would double it in every total.
             key = (account.institution, account.id)

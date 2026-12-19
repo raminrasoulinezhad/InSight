@@ -150,6 +150,8 @@ in one place. Until you add a login, the tab shows an invented example.
 - **Click a symbol** for its price chart, and **Tax fit** for why a holding suits an account.
 - **Hide numbers** when others can see your screen. Amounts and share counts go, and
   percentages stay. With a passphrase set, showing them again asks for it.
+- **If one login fails,** the others still update. The failed one keeps its last balances, and
+  the page and the reports say how old they are, or that they are missing.
 - **PDF report / Text report** saves what is ticked. The file is not encrypted.
 
 A Questrade token works once, and InSight replaces it at every refresh, so use one login in

@@ -123,7 +123,8 @@ function pfFreshness(f){
   if (f.demo) return `<b>An invented example, not your money.</b>
     <button class="sedi-link" data-pf="logins">Add your brokers</button>`;
   if (!when) return "No balances yet. Press Refresh balances.";
-  return esc(`${f.saved ? "Cached data from" : "Fetched"} ${when} · ${rate}`);
+  const old = (f.behind || []).map(b => `<br><b class="pf-error">${esc(b)}</b>`).join("");
+  return esc(`${f.saved ? "Cached data from" : "Fetched"} ${when} · ${rate}`) + old;
 }
 
 function pfJob(j){

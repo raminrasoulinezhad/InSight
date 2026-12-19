@@ -12,6 +12,7 @@ the page: what it hides is never sent, so no tab, tooltip or menu can show it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -82,6 +83,7 @@ def _card(card: KpiModel, private: bool) -> dict[str, Any]:
 def dashboard(
     model: DashboardViewModel,
     portfolio: Portfolio,
+    behind: Sequence[str] = (),
     *,
     private: bool,
     query: str = "",
@@ -104,6 +106,7 @@ def dashboard(
         ],
         "freshness": {
             "as_of": portfolio.as_of,
+            "behind": list(behind),
             "saved": portfolio.saved,
             "demo": portfolio.demo,
             "usd_cad": str(portfolio.usd_cad),

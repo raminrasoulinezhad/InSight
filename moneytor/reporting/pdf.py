@@ -45,7 +45,10 @@ def render_pdf(report: ReportModel) -> bytes:
     _line(pdf, report.title, height=12)
     if report.as_of:
         pdf.set_font("Helvetica", "I", 10)
-        _line(pdf, f"As of {report.as_of}")
+        # Can be long: it also names the logins whose accounts are older.
+        pdf.multi_cell(
+            0, 6.0, text=_latin1(f"As of {report.as_of}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT
+        )
     pdf.ln(3)
 
     pdf.set_font("Helvetica", "B", 13)

@@ -14,7 +14,7 @@ so the app simply falls back to a live fetch.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -52,6 +52,9 @@ class CachedPortfolio:
     # The USD->CAD rate the cached prices were valued at, so a cached launch
     # converts at that rate rather than a hard-coded fallback.
     usd_cad: Decimal | None = field(default=None)
+    # Logins whose accounts are older than ``as_of``: "person/institution" -> when
+    # they were fetched, or "" when they never were.
+    behind: dict[str, str] = field(default_factory=dict)
 
 
 def _money_dict(money: Money) -> dict[str, str]:
@@ -162,6 +165,7 @@ class SnapshotCache:
         display_currency: Currency,
         as_of: str | None = None,
         usd_cad: Decimal | None = None,
+        behind: Mapping[str, str] | None = None,
     ) -> None:
         """Serialize ``people`` and metadata to the cache file.
 
@@ -174,6 +178,7 @@ class SnapshotCache:
             "as_of": as_of,
             "usd_cad": str(usd_cad) if usd_cad is not None else None,
             "people": [_person_dict(p) for p in people],
+            "behind": dict(behind or {}),
         }
         # Holds full portfolio data: owner-only, and never left half-written.
         write_private(self._path, self._seal(json.dumps(data).encode()))
@@ -192,6 +197,7 @@ class SnapshotCache:
                 display_currency=Currency(data["display_currency"]),
                 as_of=data.get("as_of"),
                 usd_cad=_rate(data.get("usd_cad")),
+                behind={str(k): str(v) for k, v in dict(data.get("behind") or {}).items()},
             )
         except (
             OSError,

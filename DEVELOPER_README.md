@@ -909,8 +909,8 @@ two settings pages are in `webui/js/portfolio.js`.
   the per-OS folder and do not move with the records. `sectors.json` and `listings.json`
   there are optional corrections, plain text, with tickers only.
 - **One refresh at a time**, in a slot of its own, and no login can change during it. New
-  data replaces the old in one step; any failure leaves the old on screen, and the error
-  says whose login it was.
+  data replaces the old in one step. A login that fails keeps its last accounts (`behind` in
+  the snapshot says from when) and the error says whose it was. If all fail, nothing changes.
 - **Wealthsimple's code.** The refresh stops and `refresh/status` has `needs_otp`, with an
   id. Any signed-in window may answer; the first one wins. It gives up after 5 minutes.
 - **Private mode is kept by the server:** amounts, share counts and income ranges are not

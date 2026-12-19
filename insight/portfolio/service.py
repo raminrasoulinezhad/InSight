@@ -6,8 +6,9 @@
 
 """What the family holds, and the one job that fetches it.
 
-The portfolio is one object, replaced in one step after a whole refresh, so no
-reader sees half of one and a failed refresh leaves the last good one in place. Its
+The portfolio is one object, replaced in one step after a refresh, so no reader sees
+half of one. A login that fails keeps its last accounts, and the page and the reports
+say how old they are; when every login fails nothing is replaced. The
 job is apart from `jobs`: a bot check SEDI waits on never holds up balances.
 """
 
@@ -20,7 +21,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
@@ -29,7 +30,7 @@ from typing import Any
 from moneytor.aggregation import AssetMap, SectorMap, apply_sector_map
 from moneytor.config import PersonCredentials, Settings
 from moneytor.connectors import AuthError, ConnectorError
-from moneytor.domain import Person
+from moneytor.domain import Institution, Person
 from moneytor.fx import SnapshotFxProvider, StaticFxProvider, usd_cad_table
 from moneytor.persistence import SnapshotCache
 from moneytor.presentation.viewmodels import DashboardViewModel, view_model_for
@@ -63,6 +64,8 @@ class Portfolio:
     as_of: str | None = None
     saved: bool = False  # from the disk, not fetched since InSight opened
     demo: bool = False
+    # "person/institution" -> when its accounts are from, for those older than `as_of`.
+    behind: dict[str, str] = field(default_factory=dict)
 
     @property
     def rates(self) -> StaticFxProvider:
@@ -101,10 +104,48 @@ def _load() -> Portfolio:
             saved.usd_cad is None,
             saved.as_of,
             saved=True,
+            behind=saved.behind,
         )
     if someone:
         return Portfolio()  # never invented numbers beside a real login
     return Portfolio(demo_people(), demo=True)
+
+
+def behind(portfolio: Portfolio) -> list[str]:
+    """What the totals have from an earlier day, or do not have at all."""
+    names = {person.id: person.name for person in logins.people()}
+    said = []
+    for login, when in portfolio.behind.items():
+        person, _, institution = login.rpartition("/")
+        if person in names:
+            whose = f"{names[person]}'s {institution.capitalize()}"
+            said.append(f"{whose} is from {when}" if when else f"{whose} is not included")
+    return said
+
+
+def _with_last_accounts(
+    fetched: tuple[Person, ...],
+    failed: Iterable[tuple[str, Institution]],
+    before: Portfolio,
+) -> tuple[tuple[Person, ...], dict[str, str]]:
+    """The fetched people, plus what was last known of each login that failed."""
+    people = {person.id: person for person in fetched}
+    last = {person.id: person for person in before.people}
+    # A joint account may have come through the other holder's login.
+    there = {(a.institution, a.id) for person in fetched for a in person.accounts}
+    old: dict[str, str] = {}
+    for person_id, institution in failed:
+        login = f"{person_id}/{institution.value}"
+        known = last.get(person_id)
+        had = [a for a in known.accounts if a.institution is institution] if known else []
+        left = tuple(a for a in had if (a.institution, a.id) not in there)
+        if known and left:
+            person = people.get(person_id, replace(known, accounts=()))
+            people[person_id] = replace(person, accounts=person.accounts + left)
+        if left or not had:
+            when = before.behind.get(login) or before.as_of or "an unknown day"
+            old[login] = when if left else ""
+    return tuple(people.values()), old
 
 
 def listings() -> AssetMap:
@@ -181,7 +222,9 @@ class Service:
             saved = cache().load()
             left = tuple(p for p in saved.people if p.id != person_id) if saved else ()
             if saved and left:
-                cache().save(left, saved.display_currency, saved.as_of, saved.usd_cad)
+                theirs = f"{person_id}/"
+                old = {k: v for k, v in saved.behind.items() if not k.startswith(theirs)}
+                cache().save(left, saved.display_currency, saved.as_of, saved.usd_cad, old)
             else:  # also one that cannot be read: theirs may be in it
                 (folder() / "snapshot.enc").unlink(missing_ok=True)
 
@@ -232,20 +275,29 @@ class Service:
             raise errors.UserError("Add a broker login first.")
         rates = SnapshotFxProvider(before.usd_cad)
         rates.refresh()
+        failures: dict[tuple[str, Institution], ConnectorError] = {}
         people = live_people(
             Settings(people=everyone),
             logins.Tokens(),
             self._code_for,
             self._report,
             self._signing_in,
+            failures,
         )
+        problem = ConnectorError(" ".join(str(exc) for exc in failures.values()))
+        if not people and failures:
+            raise problem
         if not people:
             raise errors.UserError("The brokers sent no accounts, so nothing was replaced.")
+        with self._lock:
+            last = self._now or before  # without today's names and sectors, as it was saved
+        people, old = _with_last_accounts(people, failures, last)
         fetched = Portfolio(
             people,
             rates.usd_cad,
             rates.is_fallback and before.guessed_rate,
             time.strftime("%Y-%m-%d %H:%M"),
+            behind=old,
         )
         choices = logins.choices()
         # Data that cannot be shown must not take the place of data that can.
@@ -260,7 +312,10 @@ class Service:
             choices.currency,
             fetched.as_of,
             None if fetched.guessed_rate else fetched.usd_cad,
+            old,
         )
+        if failures:
+            raise problem
 
     def _report(self, done: int, total: int, label: str) -> None:
         if self._stopping:

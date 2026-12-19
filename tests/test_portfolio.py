@@ -29,7 +29,16 @@ from insight.portfolio import import_old, logins, service
 from moneytor import service as engine
 from moneytor.config import PersonCredentials
 from moneytor.connectors import AuthError, MockConnector
-from moneytor.domain import Account, AccountType, AssetClass, Currency, Holding, Institution, Money
+from moneytor.domain import (
+    Account,
+    AccountType,
+    AssetClass,
+    Currency,
+    Holding,
+    Institution,
+    Money,
+    Person,
+)
 from moneytor.presentation import slices
 from moneytor.service import demo_people
 from test_auth import PASS, Browser, forget_wrong_tries, from_icon
@@ -313,6 +322,75 @@ def test_a_failed_refresh_keeps_the_last_data_and_says_whose_login(page: Browser
     assert get(page) == before
 
 
+def test_one_login_that_fails_keeps_its_last_accounts_and_the_others_go_on(
+    page: Browser, brokers, portfolio_folder: Path, monkeypatch
+):
+    alex()
+    sam = logins.save("", name="Sam", email="sam@example.com", password="invented-pass")
+    fail: set[str] = set()
+    worth = {"ABC": "100"}
+
+    def build(creds, tokens, otp_for):
+        def sign_in() -> None:
+            if creds.name in fail:
+                raise AuthError("refused.")
+
+        broker = Broker(Institution.WEALTHSIMPLE, (account(creds.person_id, worth["ABC"]),))
+        broker.sign_in = sign_in
+        return [broker]
+
+    def abc() -> str:
+        return next(r["value"]["amount"] for r in get(page)["rows"] if r["symbol"] == "ABC")
+
+    monkeypatch.setattr(engine, "_connectors_for", build)
+
+    # Never fetched: the total is not everything, and says so.
+    fail.add("Sam")
+    said = refresh(page)
+    assert (said["ok"], said["error"]) == (False, "Sam's Wealthsimple: refused.")
+    assert get(page)["freshness"]["behind"] == ["Sam's Wealthsimple is not included"]
+    assert abc() == "100.00"
+
+    fail.clear()
+    assert refresh(page)["ok"]
+    assert get(page)["freshness"]["behind"] == []
+    first = service.live.current().as_of
+    assert abc() == "200.00"
+
+    # Sam's stays at 100. Twice, and after a restart, it keeps the day it is from.
+    fail.add("Sam")
+    worth["ABC"] = "150"
+    for now in ("2031-01-01 09:00", "2031-01-02 09:00"):
+        with monkeypatch.context() as later:
+            later.setattr(service.time, "strftime", lambda _format, now=now: now)
+            assert not refresh(page)["ok"]
+        monkeypatch.setattr(service, "live", service.Service())
+        fresh = get(page)["freshness"]
+        assert fresh["as_of"] == now
+        assert fresh["behind"] == [f"Sam's Wealthsimple is from {first}"]
+        assert abc() == "250.00"
+    _, text = page.ask("POST", "/api/portfolio/report", {"format": "markdown"})
+    assert f"Sam's Wealthsimple is from {first}" in str(text)
+
+    service.live.remove(sam)
+    assert get(page)["freshness"]["behind"] == [] and abc() == "150.00"
+
+
+def test_a_joint_account_is_not_counted_again_for_the_login_that_failed():
+    def one(person: str, *accounts: Account) -> Person:
+        return Person(person, person, accounts)
+
+    before = service.Portfolio((one("a", account("a", number="J"), account("a")),), as_of="Monday")
+    failed = [("a", Institution.WEALTHSIMPLE)]
+    fetched = (one("b", account("b", "5", number="J")),)
+    people, old = service._with_last_accounts(fetched, failed, before)
+    assert [a.id for p in people for a in p.accounts] == ["J", "acc-a"]
+    assert old == {"a/wealthsimple": "Monday"}
+    # Everything that login had came through the other one: nothing is old.
+    both = replace(before, people=(one("a", account("a", number="J")),))
+    assert service._with_last_accounts(fetched, failed, both) == (fetched, {})
+
+
 def test_an_unexpected_failure_does_not_lock_the_next_refresh_out(page: Browser, brokers):
     alex()
     brokers(lambda *_: 1 / 0)
@@ -435,7 +513,7 @@ def test_closing_releases_a_waiting_code_and_starts_nothing(page: Browser, codes
     alex()
     asked(page)
     service.live.stop()
-    assert "cancelled" in wait(page)["error"]
+    assert wait(page)["error"] == "InSight is closing."
     assert post(page, "/refresh")[0] == 409
 
 

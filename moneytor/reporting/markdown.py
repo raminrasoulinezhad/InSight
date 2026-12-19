@@ -32,7 +32,7 @@ def render_markdown(report: ReportModel) -> str:
     """Return a Markdown document for ``report``."""
     lines: list[str] = [f"# {report.title}", ""]
     if report.as_of:
-        lines.append(f"*As of {report.as_of}*")
+        lines.append(f"*As of {_plain(report.as_of)}*")
         lines.append("")
 
     lines += [

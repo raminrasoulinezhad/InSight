@@ -38,6 +38,7 @@ def holdings(
         **serialize.dashboard(
             service.model(portfolio, choices, accounts),
             portfolio,
+            service.behind(portfolio),
             private=choices.private,
             query=q,
             column=sort,
@@ -213,7 +214,7 @@ def report(body: Report) -> Response:
         choices.currency,
         portfolio.rates,
         service.listings(),
-        as_of=portfolio.as_of,
+        as_of=". ".join(filter(None, [portfolio.as_of, *service.behind(portfolio)])) or None,
     )
     made = build_report(snapshot, portfolio.rates, title="Portfolio report")
     markdown = body.format == "markdown"

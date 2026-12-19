@@ -125,5 +125,6 @@ test("the page says how old the balances are and when a rate is a guess", () => 
   assert.match(pfFreshness(f), /Cached data from .*2026.*1 USD = 1\.36 CAD \(estimate\)/);
   assert.doesNotMatch(pfFreshness({ ...f, guessed_rate: false, saved: false }), /estimate|Cached/);
   assert.match(pfFreshness({ ...f, demo: true }), /invented example/);
+  assert.match(pfFreshness({ ...f, behind: ["<i>'s Questrade is from Monday"] }), /&lt;i&gt;.*from Monday/);
   assert.match(pfFreshness({ ...f, as_of: null }), /No balances yet/);
 });
