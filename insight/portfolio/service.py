@@ -40,6 +40,7 @@ from moneytor.service import (
     live_people,
     load_asset_map,
     load_sector_map,
+    people_of,
 )
 
 from .. import errors, paths, vault
@@ -127,25 +128,49 @@ def _with_last_accounts(
     fetched: tuple[Person, ...],
     failed: Iterable[tuple[str, Institution]],
     before: Portfolio,
+    names: dict[str, str],
 ) -> tuple[tuple[Person, ...], dict[str, str]]:
     """The fetched people, plus what was last known of each login that failed."""
-    people = {person.id: person for person in fetched}
-    last = {person.id: person for person in before.people}
-    # A joint account may have come through the other holder's login.
-    there = {(a.institution, a.id) for person in fetched for a in person.accounts}
+    accounts = {(a.institution, a.id): a for person in fetched for a in person.accounts}
+    fresh = set(accounts)  # a joint one may have come through the other holder's login
     old: dict[str, str] = {}
     for person_id, institution in failed:
         login = f"{person_id}/{institution.value}"
-        known = last.get(person_id)
-        had = [a for a in known.accounts if a.institution is institution] if known else []
-        left = tuple(a for a in had if (a.institution, a.id) not in there)
-        if known and left:
-            person = people.get(person_id, replace(known, accounts=()))
-            people[person_id] = replace(person, accounts=person.accounts + left)
-        if left or not had:
-            when = before.behind.get(login) or before.as_of or "an unknown day"
-            old[login] = when if left else ""
-    return tuple(people.values()), old
+        had = {
+            (a.institution, a.id): a
+            for person in before.people
+            for a in person.accounts
+            if a.institution is institution and person_id in (a.person_id, *a.joint_with)
+        }
+        for key, account in had.items():
+            now = accounts.get(key)
+            if now is None:
+                accounts[key] = replace(account, person_id=person_id, joint_with=())
+            elif person_id not in (now.person_id, *now.joint_with):
+                accounts[key] = replace(now, joint_with=(*now.joint_with, person_id))
+        if not had:
+            old[login] = ""
+        elif had.keys() - fresh:
+            old[login] = before.behind.get(login) or before.as_of or "an unknown day"
+    return people_of(accounts.values(), names), old
+
+
+def _without(
+    people: tuple[Person, ...], person_id: str, institution: Institution | None = None
+) -> tuple[Person, ...]:
+    """The people without one login's accounts, or all of a person's. A joint account
+    goes to the next holder."""
+    accounts = []
+    for account in (a for person in people for a in person.accounts):
+        if institution in (None, account.institution):
+            holders = [p for p in (account.person_id, *account.joint_with) if p != person_id]
+            if not holders:
+                continue
+            account = replace(account, person_id=holders[0], joint_with=tuple(holders[1:]))
+        accounts.append(account)
+    # Someone new here has only joint accounts. Their name comes from the logins when shown.
+    names = {a.person_id: a.person_id for a in accounts} | {p.id: p.name for p in people}
+    return people_of(accounts, names)
 
 
 def listings() -> AssetMap:
@@ -219,14 +244,30 @@ class Service:
         """Remove a person, their logins and what was fetched for them."""
         with self.changing_logins():
             logins.remove(person_id)
-            saved = cache().load()
-            left = tuple(p for p in saved.people if p.id != person_id) if saved else ()
-            if saved and left:
-                theirs = f"{person_id}/"
-                old = {k: v for k, v in saved.behind.items() if not k.startswith(theirs)}
-                cache().save(left, saved.display_currency, saved.as_of, saved.usd_cad, old)
-            else:  # also one that cannot be read: theirs may be in it
-                (folder() / "snapshot.enc").unlink(missing_ok=True)
+            self._forget(person_id)
+
+    def change(self, person_id: str, **login: Any) -> None:
+        """Add or change a person. The balances of another Wealthsimple login, or of one
+        that was removed, are not theirs any more."""
+        with self.changing_logins():
+            was = {p.id: p for p in logins.people()}.get(person_id)
+            logins.save(person_id, **login)
+            now = {p.id: p for p in logins.people()}.get(person_id)
+            if was and now and was.email and was.email != now.email:
+                self._forget(person_id, Institution.WEALTHSIMPLE)
+            if was and now and was.questrade and not now.questrade:
+                self._forget(person_id, Institution.QUESTRADE)
+
+    @staticmethod
+    def _forget(person_id: str, institution: Institution | None = None) -> None:
+        saved = cache().load()
+        left = _without(saved.people, person_id, institution) if saved else ()
+        if saved and left:
+            theirs = f"{person_id}/{institution.value if institution else ''}"
+            old = {k: v for k, v in saved.behind.items() if not k.startswith(theirs)}
+            cache().save(left, saved.display_currency, saved.as_of, saved.usd_cad, old)
+        else:  # also one that cannot be read: theirs may be in it
+            (folder() / "snapshot.enc").unlink(missing_ok=True)
 
     # ---- the job ---------------------------------------------------------------
 
@@ -285,13 +326,13 @@ class Service:
             failures,
         )
         problem = ConnectorError(" ".join(str(exc) for exc in failures.values()))
-        if not people and failures:
-            raise problem
         if not people:
-            raise errors.UserError("The brokers sent no accounts, so nothing was replaced.")
+            raise problem
         with self._lock:
             last = self._now or before  # without today's names and sectors, as it was saved
-        people, old = _with_last_accounts(people, failures, last)
+        people, old = _with_last_accounts(
+            people, failures, last, {person.person_id: person.display_name for person in everyone}
+        )
         fetched = Portfolio(
             people,
             rates.usd_cad,

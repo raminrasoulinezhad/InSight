@@ -157,14 +157,13 @@ class Person(Form):
 def save_person(body: Person) -> JSONResponse:
     if body.id and body.id not in {person.id for person in logins.people()}:
         return reply(404, ok=False, msg="That person is no longer here.")
-    with service.live.changing_logins():
-        logins.save(
-            body.id,
-            name=body.name,
-            email=body.email,
-            password=body.password,
-            questrade=body.questrade,
-        )
+    service.live.change(
+        body.id,
+        name=body.name,
+        email=body.email,
+        password=body.password,
+        questrade=body.questrade,
+    )
     return reply(ok=True, msg="Saved.", people=_people())
 
 

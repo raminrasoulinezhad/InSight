@@ -51,6 +51,8 @@ class Account:
     account_type: AccountType
     cash: Money
     holdings: tuple[Holding, ...] = field(default_factory=tuple)
+    # The other people whose logins have this account too. It is counted once.
+    joint_with: tuple[str, ...] = ()
 
     def market_value(self) -> Money:
         """Total market value of holdings + cash, in this account's currency.

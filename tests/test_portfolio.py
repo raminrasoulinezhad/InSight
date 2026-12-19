@@ -376,19 +376,73 @@ def test_one_login_that_fails_keeps_its_last_accounts_and_the_others_go_on(
     assert get(page)["freshness"]["behind"] == [] and abc() == "150.00"
 
 
-def test_a_joint_account_is_not_counted_again_for_the_login_that_failed():
-    def one(person: str, *accounts: Account) -> Person:
-        return Person(person, person, accounts)
+def test_a_joint_account_outlives_the_login_it_came_through(page: Browser, monkeypatch):
+    people = {"Alex": alex(), "Sam": logins.save("", name="Sam", questrade="invented")}
+    answers: dict[str, object] = {}
 
-    before = service.Portfolio((one("a", account("a", number="J"), account("a")),), as_of="Monday")
-    failed = [("a", Institution.WEALTHSIMPLE)]
-    fetched = (one("b", account("b", "5", number="J")),)
-    people, old = service._with_last_accounts(fetched, failed, before)
-    assert [a.id for p in people for a in p.accounts] == ["J", "acc-a"]
-    assert old == {"a/wealthsimple": "Monday"}
-    # Everything that login had came through the other one: nothing is old.
-    both = replace(before, people=(one("a", account("a", number="J")),))
-    assert service._with_last_accounts(fetched, failed, both) == (fetched, {})
+    class Login(MockConnector):
+        def fetch_accounts(self):
+            if isinstance(answers[self.who], Exception):
+                raise answers[self.who]
+            return answers[self.who]
+
+    def build(creds, *_):
+        broker = Login(Institution.WEALTHSIMPLE, ())
+        broker.who = creds.name
+        return [broker]
+
+    def shown() -> tuple[list[str], list[str]]:
+        held = [a.id for p in service.live.current().people for a in p.accounts]
+        return sorted(held), get(page)["freshness"]["behind"]
+
+    monkeypatch.setattr(engine, "_connectors_for", build)
+    joint = [account(person, number="J") for person in people.values()]
+    answers.update(Alex=(joint[0], account(people["Alex"])), Sam=(joint[1],))
+    assert refresh(page)["ok"]
+    own = f"acc-{people['Alex']}"
+    assert shown() == (["J", own], [])
+    day = service.live.current().as_of
+
+    # All Sam has came through Alex: the total is whole. Not a word about Sam.
+    answers["Sam"] = ValueError("<html>")
+    assert "Sam's Wealthsimple: sent an answer" in refresh(page)["error"]
+    assert shown() == (["J", own], [])
+
+    # The other way round J is fresh, and Alex's own account is old.
+    answers.update(Alex=(), Sam=(joint[1],))
+    assert "Alex's Wealthsimple: sent no accounts." in refresh(page)["error"]
+    assert shown() == (["J", own], [f"Alex's Wealthsimple is from {day}"])
+
+    # Both fail: nothing is replaced. Then Alex goes, and J stays, as Sam's.
+    answers.update(Sam=())
+    assert not refresh(page)["ok"]
+    assert shown()[0] == ["J", own]
+    service.live.remove(people["Alex"])
+    assert shown() == (["J"], [])
+    assert [p.name for p in service.live.current().people] == ["Sam"]
+
+
+def test_two_holders_that_fail_count_their_account_once(page: Browser):
+    joint = replace(account("a", number="J"), joint_with=("b",))
+    before = service.Portfolio((Person("a", "a", (joint,)),), as_of="Monday")
+    other = Person("c", "c", (account("c"),))
+    failed = [("b", Institution.WEALTHSIMPLE), ("a", Institution.WEALTHSIMPLE)]
+    people, old = service._with_last_accounts(
+        (other,), failed, before, {"a": "a", "b": "b", "c": "c"}
+    )
+    assert sorted(a.id for p in people for a in p.accounts) == ["J", "acc-c"]
+    assert old == {"a/wealthsimple": "Monday", "b/wealthsimple": "Monday"}
+
+
+def test_another_email_takes_the_old_logins_balances_away(page: Browser, brokers):
+    person = alex()
+    refresh(page)
+    assert get(page)["rows"]
+    assert post(page, "/people", id=person, name="Alexis", questrade="a-new-one")[0] == 200
+    assert get(page)["rows"], "another name or token keeps them"
+    changed = {"email": "other@example.com", "password": "invented-too"}
+    assert post(page, "/people", id=person, name="Alexis", **changed)[0] == 200
+    assert get(page)["rows"] == []
 
 
 def test_an_unexpected_failure_does_not_lock_the_next_refresh_out(page: Browser, brokers):

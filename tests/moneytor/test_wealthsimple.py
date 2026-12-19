@@ -497,11 +497,23 @@ def test_a_failed_52_week_lookup_is_skipped(tmp_path: Path) -> None:
     assert holding.high_52w is None
 
 
-def test_edges_that_are_not_a_list_mean_no_nodes(tmp_path: Path) -> None:
-    accounts = {"data": {"identity": {"accounts": {"edges": "n/a"}}}}
-    connector = _connector(_handler_with({"Accounts": accounts}), tmp_path)
+@pytest.mark.parametrize(
+    ("operation", "data"),
+    [
+        ("Accounts", {"identity": {"accounts": {"edges": "n/a"}}}),
+        ("Accounts", {"identity": None}),
+        ("Positions", {"identity": None}),
+        ("Balances", {"accounts": None}),
+    ],
+)
+@pytest.mark.parametrize("errors", [{}, {"errors": [{"message": "x"}]}])
+def test_half_an_answer_is_a_failure_not_an_empty_account(
+    tmp_path: Path, operation: str, data: object, errors: dict[str, object]
+) -> None:
+    connector = _connector(_handler_with({operation: {"data": data, **errors}}), tmp_path)
     connector.authenticate()
-    assert connector.fetch_accounts() == ()
+    with pytest.raises(ConnectorError, match=operation):
+        connector.fetch_accounts()
 
 
 @pytest.mark.parametrize(

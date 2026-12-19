@@ -297,6 +297,8 @@ class WealthsimpleConnector:
         for _ in range(_MAX_PAGES):
             data = self._graphql(operation, query, {**variables, "cursor": cursor})
             connection = _nested(data, *path)
+            if not isinstance(connection.get("edges"), list):
+                raise FetchError(f"Wealthsimple GraphQL {operation} sent no list.")
             nodes.extend(_edge_nodes(connection))
             following = _next_cursor(connection)
             if following is None:
@@ -354,7 +356,9 @@ class WealthsimpleConnector:
     def _balances_by_account(self, account_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         data = self._graphql("Balances", _BALANCES_QUERY, {"ids": account_ids, "type": "TRADING"})
         result: dict[str, list[dict[str, Any]]] = {}
-        for account in data.get("accounts") or []:
+        if not isinstance(data.get("accounts"), list):
+            raise FetchError("Wealthsimple GraphQL Balances sent no list.")
+        for account in data["accounts"]:
             if not isinstance(account, dict):
                 continue
             entries: list[dict[str, Any]] = []
@@ -459,7 +463,9 @@ class WealthsimpleConnector:
         self._raise_for_status(response)
         payload = response.json()
         data = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(data, dict):
+        # GraphQL sends what it has beside its errors. Half an answer would show a total
+        # that is too low, with nothing to say so.
+        if not isinstance(data, dict) or payload.get("errors"):
             raise FetchError(f"Wealthsimple GraphQL {operation} returned errors.")
         return data
 

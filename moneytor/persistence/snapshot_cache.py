@@ -86,6 +86,7 @@ def _account_dict(account: Account) -> dict[str, Any]:
         "account_type": account.account_type.value,
         "cash": _money_dict(account.cash),
         "holdings": [_holding_dict(h) for h in account.holdings],
+        "joint_with": list(account.joint_with),
     }
 
 
@@ -124,6 +125,7 @@ def _account(node: Any) -> Account:
         account_type=AccountType(node["account_type"]),
         cash=_money(node["cash"]),
         holdings=tuple(_holding(h) for h in node["holdings"]),
+        joint_with=tuple(str(p) for p in node.get("joint_with") or ()),
     )
 
 

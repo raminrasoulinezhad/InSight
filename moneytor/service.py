@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from importlib import resources
@@ -21,6 +21,7 @@ from moneytor.config import PersonCredentials, Settings
 from moneytor.connectors import (
     Connector,
     ConnectorError,
+    FetchError,
     QuestradeConnector,
     TokenStore,
     WealthsimpleConnector,
@@ -138,8 +139,17 @@ def _fetch(
     """
     try:
         with signing_in:
-            connector.authenticate()
-        return connector.fetch_accounts()
+            try:
+                connector.authenticate()
+            except json.JSONDecodeError as exc:
+                raise FetchError("sent an answer that is not JSON.") from exc
+        try:
+            accounts = connector.fetch_accounts()
+        except (ValueError, LookupError, TypeError, AttributeError, ArithmeticError) as exc:
+            raise FetchError(f"sent an answer of another shape ({type(exc).__name__}).") from exc
+        if not accounts:
+            raise FetchError("sent no accounts.")
+        return accounts
     except ConnectorError as exc:
         institution = connector.institution.value.capitalize()
         raise type(exc)(f"{creds.display_name}'s {institution}: {exc}") from exc
@@ -179,9 +189,8 @@ def live_people(
     ]
     total = len(jobs)
 
-    accounts_by_person: dict[str, list[Account]] = {}
+    found: dict[tuple[Institution, str], Account] = {}
     names = {creds.person_id: creds.display_name for creds in settings.people}
-    seen: set[tuple[Institution, str]] = set()
     for done, (creds, connector) in enumerate(jobs):
         if report is not None:
             institution = connector.institution.value.capitalize()
@@ -197,16 +206,24 @@ def live_people(
             # A joint account shows up in both holders' logins with the same
             # number; counting it under each would double it in every total.
             key = (account.institution, account.id)
-            if key in seen:
-                _LOG.info("Skipping a %s account already loaded.", account.institution.value)
-                continue
-            seen.add(key)
-            accounts_by_person.setdefault(creds.person_id, []).append(account)
+            first = found.get(key)
+            if first is None:
+                found[key] = account
+            elif creds.person_id not in (first.person_id, *first.joint_with):
+                found[key] = replace(first, joint_with=(*first.joint_with, creds.person_id))
     if report is not None:
         report(total, total, "Finalizing")
 
+    return people_of(found.values(), names)
+
+
+def people_of(accounts: Iterable[Account], names: Mapping[str, str]) -> tuple[Person, ...]:
+    """Each person with their accounts, in the order of ``names``."""
+    theirs: dict[str, list[Account]] = {person_id: [] for person_id in names}
+    for account in accounts:
+        theirs[account.person_id].append(account)
     return tuple(
-        Person(id=person_id, name=names[person_id], accounts=tuple(accounts))
-        for person_id, accounts in accounts_by_person.items()
-        if accounts
+        Person(id=person_id, name=names[person_id], accounts=tuple(held))
+        for person_id, held in theirs.items()
+        if held
     )
